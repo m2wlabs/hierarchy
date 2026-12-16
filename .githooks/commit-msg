@@ -1,0 +1,12 @@
+#!/bin/sh
+# Keep commit messages factual: no AI attribution trailers.
+# Tracked in .githooks so the policy is visible; enable with:
+#   git config core.hooksPath .githooks
+
+msg_file=$1
+
+if grep -Ev '^#' "$msg_file" | grep -Eiq 'co-authored-by|generated with'; then
+	echo "commit-msg: remove attribution lines (Co-Authored-By / Generated with)." >&2
+	echo "This repository does not allow AI attribution in commit messages." >&2
+	exit 1
+fi
