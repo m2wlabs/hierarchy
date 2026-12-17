@@ -1,5 +1,5 @@
 mod boot;
-mod commands;
+pub mod commands;
 
 use hierarchy_hub::events::EVENT_CHANNEL;
 use tauri::Emitter;
@@ -74,6 +74,9 @@ pub fn run() {
             commands::system::workspace_pick_folder,
             commands::settings::settings_get,
             commands::settings::settings_set,
+            commands::audit::audit_list,
+            commands::audit::audit_verify,
+            commands::system::db_integrity_check,
         ])
         .run(tauri::generate_context!())
         .expect("error while building tauri application");

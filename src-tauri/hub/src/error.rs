@@ -24,6 +24,18 @@ pub mod codes {
     pub const GIT_UNAVAILABLE: &str = "git.unavailable";
     pub const GIT_FAILED: &str = "git.failed";
     pub const GIT_NOT_A_REPO: &str = "git.not_a_repo";
+    pub const TASK_NOT_FOUND: &str = "task.not_found";
+    pub const TASK_ILLEGAL_TRANSITION: &str = "state.illegal_transition";
+    pub const TASK_STATE_CONFLICT: &str = "state.conflict";
+    pub const TASK_FORBIDDEN: &str = "state.forbidden";
+    pub const TASK_DEPS_NOT_READY: &str = "task.dependencies_not_ready";
+    pub const TASK_TIER_TOO_LOW: &str = "task.tier_too_low";
+    pub const TASK_CAPABILITY_MISSING: &str = "task.capability_missing";
+    pub const LEASE_NOT_HELD: &str = "lease.not_held";
+    pub const REVIEW_SELF: &str = "review.self_review";
+    pub const REVIEW_NOT_ELIGIBLE: &str = "review.not_eligible";
+    pub const PROJECT_NOT_ACTIVE: &str = "project.not_active";
+    pub const STAGE_NOT_FOUND: &str = "stage.not_found";
     pub const INTERNAL: &str = "internal";
 }
 
@@ -100,6 +112,57 @@ pub enum HubError {
     #[error("not a git repository: {path}")]
     GitNotARepo { path: String },
 
+    #[error("task not found: {id}")]
+    TaskNotFound { id: String },
+
+    #[error("illegal transition: {event} from {from} (task {task_id})")]
+    IllegalTransition {
+        task_id: String,
+        from: String,
+        event: String,
+    },
+
+    #[error("task {task_id} changed concurrently (expected version {expected}, actual {actual})")]
+    StateConflict {
+        task_id: String,
+        expected: i64,
+        actual: i64,
+    },
+
+    #[error("{actor} may not perform '{action}'")]
+    Forbidden { action: String, actor: String },
+
+    #[error("task {task_id} is waiting on dependency {blocked_by}")]
+    DependenciesNotReady { task_id: String, blocked_by: String },
+
+    #[error("task {task_id} requires tier {required}, actor has {actual:?}")]
+    TierTooLow {
+        task_id: String,
+        required: String,
+        actual: Option<String>,
+    },
+
+    #[error("task {task_id} is missing capabilities: {missing:?}")]
+    CapabilityMissing {
+        task_id: String,
+        missing: Vec<String>,
+    },
+
+    #[error("agent does not hold the lease for task {task_id}")]
+    LeaseNotHeld { task_id: String },
+
+    #[error("agent worked on task {task_id} and cannot review it")]
+    SelfReview { task_id: String },
+
+    #[error("agent is not eligible to review task {task_id}: {reason}")]
+    ReviewerNotEligible { task_id: String, reason: String },
+
+    #[error("project {project_id} is not active (status: {status})")]
+    ProjectNotActive { project_id: String, status: String },
+
+    #[error("stage not found: {id}")]
+    StageNotFound { id: String },
+
     #[error("internal error: {message}")]
     Internal { message: String },
 }
@@ -125,6 +188,18 @@ impl HubError {
             HubError::GitUnavailable { .. } => codes::GIT_UNAVAILABLE,
             HubError::GitFailed { .. } => codes::GIT_FAILED,
             HubError::GitNotARepo { .. } => codes::GIT_NOT_A_REPO,
+            HubError::TaskNotFound { .. } => codes::TASK_NOT_FOUND,
+            HubError::IllegalTransition { .. } => codes::TASK_ILLEGAL_TRANSITION,
+            HubError::StateConflict { .. } => codes::TASK_STATE_CONFLICT,
+            HubError::Forbidden { .. } => codes::TASK_FORBIDDEN,
+            HubError::DependenciesNotReady { .. } => codes::TASK_DEPS_NOT_READY,
+            HubError::TierTooLow { .. } => codes::TASK_TIER_TOO_LOW,
+            HubError::CapabilityMissing { .. } => codes::TASK_CAPABILITY_MISSING,
+            HubError::LeaseNotHeld { .. } => codes::LEASE_NOT_HELD,
+            HubError::SelfReview { .. } => codes::REVIEW_SELF,
+            HubError::ReviewerNotEligible { .. } => codes::REVIEW_NOT_ELIGIBLE,
+            HubError::ProjectNotActive { .. } => codes::PROJECT_NOT_ACTIVE,
+            HubError::StageNotFound { .. } => codes::STAGE_NOT_FOUND,
             HubError::KeychainUnavailable { .. } => codes::KEYCHAIN_UNAVAILABLE,
             HubError::KeychainCorrupt { .. } => codes::KEYCHAIN_CORRUPT,
             HubError::KeychainMissingKey { .. } => codes::KEYCHAIN_MISSING_KEY,
@@ -223,6 +298,49 @@ mod tests {
                 stderr: "x".into(),
             },
             HubError::GitNotARepo { path: "x".into() },
+            HubError::TaskNotFound { id: "x".into() },
+            HubError::IllegalTransition {
+                task_id: "x".into(),
+                from: "pending".into(),
+                event: "start".into(),
+            },
+            HubError::StateConflict {
+                task_id: "x".into(),
+                expected: 1,
+                actual: 2,
+            },
+            HubError::Forbidden {
+                action: "x".into(),
+                actor: "x".into(),
+            },
+            HubError::DependenciesNotReady {
+                task_id: "x".into(),
+                blocked_by: "y".into(),
+            },
+            HubError::TierTooLow {
+                task_id: "x".into(),
+                required: "reviewer".into(),
+                actual: None,
+            },
+            HubError::CapabilityMissing {
+                task_id: "x".into(),
+                missing: vec!["git".into()],
+            },
+            HubError::LeaseNotHeld {
+                task_id: "x".into(),
+            },
+            HubError::SelfReview {
+                task_id: "x".into(),
+            },
+            HubError::ReviewerNotEligible {
+                task_id: "x".into(),
+                reason: "y".into(),
+            },
+            HubError::ProjectNotActive {
+                project_id: "x".into(),
+                status: "paused".into(),
+            },
+            HubError::StageNotFound { id: "x".into() },
             HubError::KeychainUnavailable {
                 message: "x".into(),
             },

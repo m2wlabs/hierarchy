@@ -213,3 +213,22 @@ to the owner instead of being decided here.
   no console window on Windows, structured `git.failed` errors.
 - Constraint violations from SQLite now surface as `db.constraint` (with the
   trigger's message) instead of a generic internal error.
+
+## P2-3 State machine
+
+- `state::transitions::next(state, event, ctx)` is pure: no I/O, no clock.
+  Guards (actor kind, version, dependencies, project status, tier,
+  capabilities, lease holder, reviewer eligibility) live in `state/guards.rs`;
+  `Hub::apply_event` is the only writer of `tasks.state`.
+- Merge outcomes are same-state transitions (`approved -> approved`) so they
+  are still recorded in `task_transitions` and audited.
+- `budget_pause`/`project_pause`/`hold` are ignored on already `approved` or
+  `blocked` tasks (they must not overwrite a block reason).
+- Rejection threshold comes from the computer setting
+  `agents.rejection_threshold` (default 3). The 3rd rejection blocks the task
+  with `block_reason = 'escalated'` and `resume_to`.
+- Stage advancement runs in the same transaction as the transition. Manual
+  signoffs live in `stage_signoffs` (migration 0004); free-text criteria are
+  display-only and require a signoff, like `manual_human_signoff`.
+- `Actor { kind, id, tier, roles }` carries roles now; only `authorize()`
+  enforces actor kind in Phase 2. Phase 8 drops RBAC into that one function.

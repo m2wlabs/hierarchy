@@ -3,6 +3,7 @@
 //! Pure-Rust governance engine: state machine, database, git worktrees, MCP.
 //! This crate must not depend on `tauri`; the desktop shell wraps it.
 
+pub mod actor;
 pub mod audit;
 pub mod clock;
 pub mod db;
@@ -17,6 +18,8 @@ pub mod plan;
 pub mod project;
 pub mod security;
 pub mod settings;
+pub mod state;
+pub mod task;
 pub mod tier;
 pub mod workspace;
 

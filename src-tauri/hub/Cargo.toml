@@ -36,4 +36,5 @@ apple-native-keyring-store = { version = "1", features = ["keychain"] }
 zbus-secret-service-keyring-store = "1"
 
 [dev-dependencies]
+proptest = "1"
 tempfile = "3"

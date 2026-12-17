@@ -3,6 +3,7 @@
 //! Every command returns `Result<T, HubError>`; the error serializes as
 //! `{ code, message, retryable }` so the UI can match on `code`.
 
+pub mod audit;
 pub mod settings;
 pub mod system;
 pub mod workspace;
@@ -13,7 +14,6 @@ use ts_rs::TS;
 
 /// UI-facing workspace. Mirrors `hierarchy_hub::workspace::Workspace`.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export_to = "../../lib/hub/bindings/")]
 pub struct WorkspaceDto {
     pub id: String,
     pub name: String,
