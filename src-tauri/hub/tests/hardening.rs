@@ -118,6 +118,41 @@ fn init_repo(repo: &Path) {
     git_ok(repo, &["commit", "-q", "-m", "initial commit"]);
 }
 
+/// Install a git merge driver that signals when it starts, sleeps for three
+/// seconds, then takes the incoming version. No PATH or global config change.
+fn configure_slow_merge_driver(repo: &Path, marker: &Path) {
+    let script = repo.parent().unwrap().join("slow-merge-driver.sh");
+    let marker_posix = marker.to_string_lossy().replace('\\', "/");
+    let script_posix = script.to_string_lossy().replace('\\', "/");
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\necho started > \"{marker_posix}\"\nsleep 3\ncp \"$3\" \"$2\"\nexit 0\n"
+        ),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    std::fs::write(repo.join(".gitattributes"), "slow.txt merge=slowdriver\n").unwrap();
+    std::fs::write(repo.join("slow.txt"), "base\n").unwrap();
+    git_ok(repo, &["add", "-A"]);
+    git_ok(
+        repo,
+        &["commit", "-q", "-m", "add slow merge driver fixture"],
+    );
+    git_ok(
+        repo,
+        &[
+            "config",
+            "merge.slowdriver.driver",
+            &format!("\"{script_posix}\" %O %A %B"),
+        ],
+    );
+}
+
 fn open_file_hub(
     db_path: &Path,
     key: &Secret<[u8; 32]>,
@@ -131,21 +166,6 @@ fn open_file_hub(
         clock,
         Box::new(TestStore::default()),
         data_dir.to_path_buf(),
-    )
-}
-
-fn open_memory_hub(data_dir: &Path) -> (Hub, Arc<FakeClock>) {
-    let db = Db::open_in_memory(&Secret::new([23u8; 32])).unwrap();
-    db.migrate(0).unwrap();
-    let clock = Arc::new(FakeClock::new(1_000));
-    (
-        Hub::new(
-            db,
-            clock.clone(),
-            Box::new(TestStore::default()),
-            data_dir.to_path_buf(),
-        ),
-        clock,
     )
 }
 
@@ -534,8 +554,12 @@ fn ten_thousand_tasks_import_and_available_tasks_under_50ms_during_merge() {
     std::fs::create_dir_all(&data_dir).unwrap();
     let repo = tmp.path().join("repo");
     init_repo(&repo);
-    let (hub, _clock) = open_memory_hub(&data_dir);
-    let hub = Arc::new(hub);
+    let merge_marker = tmp.path().join("merge-started.marker");
+    configure_slow_merge_driver(&repo, &merge_marker);
+    let db_path = tmp.path().join("perf.db");
+    let key = Secret::new([47u8; 32]);
+    let clock = Arc::new(FakeClock::new(1_000));
+    let hub = Arc::new(open_file_hub(&db_path, &key, &data_dir, clock));
 
     let workspace = workspace::create(
         &hub,
@@ -608,6 +632,7 @@ fn ten_thousand_tasks_import_and_available_tasks_under_50ms_during_merge() {
         for name in &files {
             std::fs::write(path.join(name), format!("content of {name}\n")).unwrap();
         }
+        std::fs::write(path.join("slow.txt"), "from task\n").unwrap();
         git_ok(&path, &["add", "-A"]);
         git_ok(&path, &["commit", "-q", "-m", "task work"]);
         hub.apply_event(
@@ -633,26 +658,44 @@ fn ten_thousand_tasks_import_and_available_tasks_under_50ms_during_merge() {
         .unwrap();
         path
     };
-    project_init_integration(&hub, project.id).unwrap();
+    // Advance the integration branch on the same file so the three-way merge
+    // must run the slow merge driver.
+    let integration = project_init_integration(&hub, project.id).unwrap();
+    let integration_worktree = PathBuf::from(integration.worktree_path);
+    std::fs::write(integration_worktree.join("slow.txt"), "from integration\n").unwrap();
+    git_ok(&integration_worktree, &["add", "slow.txt"]);
+    git_ok(
+        &integration_worktree,
+        &["commit", "-q", "-m", "integration work"],
+    );
 
-    let started = Arc::new(AtomicBool::new(false));
+    // Warm-up after the workflow's writes: refilling the page cache after the
+    // task transitions is setup cost, not merge-time query cost.
+    assert_eq!(
+        locks::available_tasks(&hub, plan_id, None).unwrap().len(),
+        9_999
+    );
+
     let done = Arc::new(AtomicBool::new(false));
     let merge_hub = hub.clone();
-    let merge_started = started.clone();
     let merge_done = done.clone();
     let merge_thread = std::thread::spawn(move || {
-        merge_started.store(true, Ordering::SeqCst);
         let outcome = merge_task(&merge_hub, task_zero).unwrap();
         merge_done.store(true, Ordering::SeqCst);
         outcome
     });
-    while !started.load(Ordering::SeqCst) {
-        std::thread::yield_now();
+    let wait = Instant::now();
+    while !merge_marker.exists() {
+        assert!(
+            wait.elapsed() < Duration::from_secs(15),
+            "slow git merge never started"
+        );
+        std::thread::sleep(Duration::from_millis(10));
     }
 
-    // Run a few calls while the merge is in flight. The merge thread has
-    // started (signal sent before merge_task); each call must still answer in
-    // under 50 ms, and none may wait for the DB while git runs.
+    // Run a few calls while the real git merge is in flight (the merge driver
+    // is sleeping); each call must stay under 50 ms and never wait on the DB
+    // while git runs.
     assert!(
         !done.load(Ordering::SeqCst),
         "merge finished before the in-flight measurement started"

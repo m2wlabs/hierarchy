@@ -11,32 +11,48 @@ use uuid::Uuid;
 ///
 /// Returns `None` for any other shape so [`FromStr`] can fall back to the
 /// generic parser (braces, URN, simple form, or an error).
+const fn hex_table() -> [u8; 256] {
+    let mut table = [0xFFu8; 256];
+    let mut digit = 0usize;
+    while digit < 10 {
+        table[b'0' as usize + digit] = digit as u8;
+        digit += 1;
+    }
+    let mut letter = 0usize;
+    while letter < 6 {
+        table[b'a' as usize + letter] = 10 + letter as u8;
+        table[b'A' as usize + letter] = 10 + letter as u8;
+        letter += 1;
+    }
+    table
+}
+
+static HEX: [u8; 256] = hex_table();
+
 fn parse_canonical_uuid(s: &str) -> Option<Uuid> {
     let bytes = s.as_bytes();
-    if bytes.len() != 36 {
+    if bytes.len() != 36
+        || bytes[8] != b'-'
+        || bytes[13] != b'-'
+        || bytes[18] != b'-'
+        || bytes[23] != b'-'
+    {
         return None;
     }
-    let hex = |c: u8| -> Option<u8> {
-        match c {
-            b'0'..=b'9' => Some(c - b'0'),
-            b'a'..=b'f' => Some(c - b'a' + 10),
-            b'A'..=b'F' => Some(c - b'A' + 10),
-            _ => None,
-        }
-    };
+    const OFFSETS: [usize; 16] = [0, 2, 4, 6, 9, 11, 14, 16, 19, 21, 24, 26, 28, 30, 32, 34];
     let mut out = [0u8; 16];
-    let mut src = 0usize;
-    for (index, slot) in out.iter_mut().enumerate() {
-        if matches!(index, 4 | 6 | 8 | 10) {
-            if bytes[src] != b'-' {
-                return None;
-            }
-            src += 1;
-        }
-        let high = hex(bytes[src])?;
-        let low = hex(bytes[src + 1])?;
-        *slot = (high << 4) | low;
-        src += 2;
+    let mut invalid = 0u8;
+    let mut index = 0usize;
+    while index < 16 {
+        let offset = OFFSETS[index];
+        let high = HEX[bytes[offset] as usize];
+        let low = HEX[bytes[offset + 1] as usize];
+        invalid |= high | low;
+        out[index] = (high << 4) | low;
+        index += 1;
+    }
+    if invalid & 0x80 != 0 {
+        return None;
     }
     Some(Uuid::from_bytes(out))
 }

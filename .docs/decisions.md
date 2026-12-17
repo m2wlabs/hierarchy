@@ -515,12 +515,25 @@ to the owner instead of being decided here.
   - git missing: a separate single-test binary runs with `git` removed from
     `PATH` and asserts the stable `git.unavailable` error instead of a panic.
 - **Performance test** (`ten_thousand_tasks_import_and_available_tasks_under_50ms_during_merge`):
+  opens the real SQLCipher file database in a tempdir via `open_file_hub`,
   imports and locks 1 stage / 100 phases x 100 tasks (10,000 pending tasks),
   checks `get_available_tasks` < 50 ms for anonymous and worker callers, then
   runs a real merge of task 0 in another thread and checks calls made while
-  the merge is in flight are also < 50 ms. A warm-up call excludes first-touch
-  process page faults; every timed call is asserted < 50 ms. The merge runs git
-  outside the DB lock.
+  the merge is in flight are also < 50 ms. Two warm-up calls exclude first-touch
+  process page faults and the page-cache refill after the workflow's
+  task-transition writes; every timed call is asserted < 50 ms. The merge runs
+  git outside the DB lock, and a git merge driver signals when the real merge
+  is in flight and sleeps 3 s so the in-flight samples are deterministic.
+- **Encrypted file DB performance:** the first file-DB run missed the 50 ms
+  limit (idle samples 50-73 ms). Migration `0009_available_tasks_index` adds a
+  partial covering index `tasks_pending_cover` on pending tasks, the connection
+  page cache is raised to 16 MiB so decrypted index pages stay cached across
+  task transitions, and `parse_canonical_uuid` uses a byte lookup table (the
+  hot UUID parse loop dropped from ~7.5 ms to ~3.7 ms in the debug test build).
+  The query plan now uses `SEARCH t USING COVERING INDEX tasks_pending_cover
+  (phase_id=?)`. Final measurements over 8 runs (5 alone, 3 with all hardening
+  tests in parallel), as per-run maxima: idle 11.1-20.1 ms, during merge
+  14.3-21.0 ms; every timed call stayed below 50 ms.
 - **`get_available_tasks` is a compact list**: `locks::available_tasks`
   returns `{ id, title, version }`; tier filtering, capability matching and
   dependency/lock filtering happen in SQL (capabilities use `'[]'` fast path

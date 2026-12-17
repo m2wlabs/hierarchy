@@ -165,6 +165,11 @@ fn apply_pragmas(conn: &Connection) -> HubResult<()> {
         .map_err(map_db_error)?;
     conn.pragma_update(None, "synchronous", "NORMAL")
         .map_err(map_db_error)?;
+    // 16 MiB page cache: a 10k-task plan's covering index stays decrypted and
+    // cached across writes, so get_available_tasks does not re-read pages from
+    // the encrypted file right after task transitions.
+    conn.pragma_update(None, "cache_size", -16_384)
+        .map_err(map_db_error)?;
     conn.busy_timeout(BUSY_TIMEOUT).map_err(map_db_error)?;
     Ok(())
 }
