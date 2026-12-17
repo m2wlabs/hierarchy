@@ -426,6 +426,54 @@ to the owner instead of being decided here.
   `budgets.default_{task,stage,project}_cost_micro_usd`,
   `budgets.default_warn_threshold_pct` and `budgets.default_over_limit_action`.
 
+## P2-11 Loopback MCP server
+
+- The server lives in `hierarchy-hub` (`mcp/{mod,auth,tools}.rs`) using rmcp
+  3.15 Streamable HTTP over axum. The Tauri shell now manages `Arc<Hub>` so
+  the MCP server and the commands share one Hub (one DB mutex, one clock, one
+  event bus). The server binds `127.0.0.1` only; the port comes from the
+  computer setting `hub.port`, and an ephemeral port is persisted there when
+  unset. It auto-starts during boot; `mcp_status` / `mcp_start` / `mcp_stop`
+  allow manual control and `mcp.status` is published on every change.
+- **Auth before tools:** an axum middleware checks Host/Origin, rate limit
+  (240 req/min), then the `Authorization: Bearer <token>` header via
+  `agents::authenticate`. Missing, malformed, unknown or revoked tokens get
+  401 with `WWW-Authenticate: Bearer`; foreign origins/hosts get 403; excess
+  requests get 429. Rejected requests never create an MCP session and never
+  write tool audit rows. The authenticated agent is placed in the request
+  extensions, which rmcp exposes to tool handlers through `http::request::Parts`.
+- **Deviation — `register_agent`:** tokens are issued and revoked only by a
+  human in the app; an authenticated MCP tool cannot mint tokens without
+  breaking that rule. The tool therefore returns the calling agent's record
+  and is documented in `mcp-dev.md`.
+- **Deviation — `claim_task`:** the tool list has no `start_task`, so
+  `claim_task` claims and immediately starts the task (lease, fencing token,
+  worktree). If the start step fails the claim is compensated with a release
+  (`reason = start_failed`) so no orphan claim remains.
+- **`request_review`:** idempotent when the task is already `in_review`. If
+  evidence was posted but validation/transition has not happened yet it checks
+  the caller/fencing token and runs the same `validate_and_apply` path as
+  `post_evidence`, returning `evidence.invalid` with missing kinds or
+  `state.illegal_transition` otherwise.
+- **`report_usage`** is exposed as a tool (Phase 2 addition) so agents can feed
+  the cost guard; it wraps `cost::report_usage` with `source = "mcp"` by
+  default.
+- **Audit:** every tool invocation (success or failure) appends an
+  `mcp.tool_called` audit row with `actor_type = 'agent'`, actor id = agent id
+  and payload `{ tool, ok }`; mutating services also write their own agent
+  rows. Tokens never appear in audit payloads or logs.
+- **Server config:** rmcp Streamable HTTP with legacy session mode disabled
+  and JSON responses enabled (`with_legacy_session_mode(false)`,
+  `with_json_response(true)`), allowed hosts `127.0.0.1`, `localhost`, `[::1]`
+  and the matching loopback origins.
+- **Dependencies:** hub adds `rmcp` (server + streamable HTTP server),
+  `axum`, `http`, `schemars`, `tokio-util`; dev-dependencies add the rmcp
+  client transport with reqwest for the integration test.
+- **Tauri wiring:** `boot::start` returns `Arc<Hub>`; all command signatures
+  take `State<'_, Arc<Hub>>`; the lease sweeper resolves `Arc<Hub>` from
+  Tauri state. `McpManager` is managed as `Arc<McpManager>` and auto-started
+  in a spawned task.
+
 ### P2-12: Tauri commands, typed events, wrappers, dev console
 
 - Commands stay thin: parsing and DTO conversion live in `src-tauri/src/commands/`,

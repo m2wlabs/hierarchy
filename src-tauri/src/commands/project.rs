@@ -7,6 +7,7 @@ use hierarchy_hub::error::HubError;
 use hierarchy_hub::ids::{ProjectId, WorkspaceId};
 use hierarchy_hub::project::{self, NewProject, Project};
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 use tauri::State;
 use ts_rs::TS;
 
@@ -47,7 +48,7 @@ impl From<Project> for ProjectDto {
 
 #[tauri::command]
 pub async fn project_create(
-    state: State<'_, Hub>,
+    state: State<'_, Arc<Hub>>,
     workspace_id: String,
     name: String,
     repo_path: String,
@@ -71,7 +72,7 @@ pub async fn project_create(
 
 #[tauri::command]
 pub async fn project_list(
-    state: State<'_, Hub>,
+    state: State<'_, Arc<Hub>>,
     workspace_id: String,
 ) -> Result<Vec<ProjectDto>, HubError> {
     let workspace_id: WorkspaceId = workspace_id.parse().map_err(|_| HubError::InvalidInput {
@@ -83,14 +84,17 @@ pub async fn project_list(
 }
 
 #[tauri::command]
-pub async fn project_get(state: State<'_, Hub>, id: String) -> Result<ProjectDto, HubError> {
+pub async fn project_get(state: State<'_, Arc<Hub>>, id: String) -> Result<ProjectDto, HubError> {
     let project = project::get(&state, parse_project_id(&id)?)?;
     Ok(project.into())
 }
 
 /// Human-only: un-pause a project and resume tasks blocked by the pause.
 #[tauri::command]
-pub async fn project_resume(state: State<'_, Hub>, project_id: String) -> Result<(), HubError> {
+pub async fn project_resume(
+    state: State<'_, Arc<Hub>>,
+    project_id: String,
+) -> Result<(), HubError> {
     cost::project_resume(&state, parse_project_id(&project_id)?, &Actor::human())
 }
 

@@ -8,6 +8,7 @@ use hierarchy_hub::cost::{
 use hierarchy_hub::error::HubError;
 use hierarchy_hub::ids::{ProjectId, StageId, TaskId};
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 use tauri::State;
 use ts_rs::TS;
 
@@ -187,7 +188,7 @@ impl From<BudgetUsage> for BudgetUsageDto {
 }
 
 #[tauri::command]
-pub async fn budget_list(state: State<'_, Hub>) -> Result<Vec<BudgetDto>, HubError> {
+pub async fn budget_list(state: State<'_, Arc<Hub>>) -> Result<Vec<BudgetDto>, HubError> {
     let budgets = cost::budget_list(&state)?;
     Ok(budgets.into_iter().map(Into::into).collect())
 }
@@ -195,7 +196,7 @@ pub async fn budget_list(state: State<'_, Hub>) -> Result<Vec<BudgetDto>, HubErr
 /// Human-only: create or update a budget (upsert by scope + scopeId).
 #[tauri::command]
 pub async fn budget_set(
-    state: State<'_, Hub>,
+    state: State<'_, Arc<Hub>>,
     input: BudgetInputDto,
 ) -> Result<BudgetDto, HubError> {
     let scope: BudgetScope = input.scope.parse().map_err(|_| HubError::InvalidInput {
@@ -230,14 +231,14 @@ pub async fn budget_set(
 }
 
 #[tauri::command]
-pub async fn price_table_list(state: State<'_, Hub>) -> Result<Vec<PriceRowDto>, HubError> {
+pub async fn price_table_list(state: State<'_, Arc<Hub>>) -> Result<Vec<PriceRowDto>, HubError> {
     let rows = cost::price_table_rows(&state)?;
     Ok(rows.into_iter().map(Into::into).collect())
 }
 
 /// Human-only: add or replace a price row (estimates; editable from the UI).
 #[tauri::command]
-pub async fn price_table_set(state: State<'_, Hub>, row: PriceRowDto) -> Result<(), HubError> {
+pub async fn price_table_set(state: State<'_, Arc<Hub>>, row: PriceRowDto) -> Result<(), HubError> {
     cost::price_table_set(&state, row.into())
 }
 
@@ -246,7 +247,7 @@ pub async fn price_table_set(state: State<'_, Hub>, row: PriceRowDto) -> Result<
 /// telemetry exists.
 #[tauri::command]
 pub async fn report_usage(
-    state: State<'_, Hub>,
+    state: State<'_, Arc<Hub>>,
     input: UsageInputDto,
 ) -> Result<UsageOutcomeDto, HubError> {
     let project_id: ProjectId = input
@@ -291,7 +292,7 @@ pub async fn report_usage(
 
 /// Budgets with current usage, for the cost meters.
 #[tauri::command]
-pub async fn cost_meters(state: State<'_, Hub>) -> Result<Vec<BudgetUsageDto>, HubError> {
+pub async fn cost_meters(state: State<'_, Arc<Hub>>) -> Result<Vec<BudgetUsageDto>, HubError> {
     let usage = cost::budget_usage_list(&state)?;
     Ok(usage.into_iter().map(Into::into).collect())
 }

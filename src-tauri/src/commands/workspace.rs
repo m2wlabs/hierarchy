@@ -4,13 +4,14 @@ use hierarchy_hub::Hub;
 use hierarchy_hub::error::HubError;
 use hierarchy_hub::ids::WorkspaceId;
 use hierarchy_hub::workspace::{self, CreateWorkspace};
+use std::sync::Arc;
 use tauri::State;
 
 use super::WorkspaceDto;
 
 #[tauri::command]
 pub async fn workspace_create(
-    state: State<'_, Hub>,
+    state: State<'_, Arc<Hub>>,
     name: String,
     description: Option<String>,
     root_path: Option<String>,
@@ -28,7 +29,7 @@ pub async fn workspace_create(
 
 #[tauri::command]
 pub async fn workspace_list(
-    state: State<'_, Hub>,
+    state: State<'_, Arc<Hub>>,
     include_archived: Option<bool>,
 ) -> Result<Vec<WorkspaceDto>, HubError> {
     let workspaces = workspace::list(&state, include_archived.unwrap_or(false))?;
@@ -36,14 +37,17 @@ pub async fn workspace_list(
 }
 
 #[tauri::command]
-pub async fn workspace_get(state: State<'_, Hub>, id: String) -> Result<WorkspaceDto, HubError> {
+pub async fn workspace_get(
+    state: State<'_, Arc<Hub>>,
+    id: String,
+) -> Result<WorkspaceDto, HubError> {
     let workspace = workspace::get(&state, parse_id(&id)?)?;
     Ok(workspace.into())
 }
 
 #[tauri::command]
 pub async fn workspace_rename(
-    state: State<'_, Hub>,
+    state: State<'_, Arc<Hub>>,
     id: String,
     name: String,
 ) -> Result<WorkspaceDto, HubError> {
@@ -53,7 +57,7 @@ pub async fn workspace_rename(
 
 #[tauri::command]
 pub async fn workspace_archive(
-    state: State<'_, Hub>,
+    state: State<'_, Arc<Hub>>,
     id: String,
 ) -> Result<WorkspaceDto, HubError> {
     let workspace = workspace::archive(&state, parse_id(&id)?)?;
@@ -61,14 +65,17 @@ pub async fn workspace_archive(
 }
 
 #[tauri::command]
-pub async fn workspace_open(state: State<'_, Hub>, id: String) -> Result<WorkspaceDto, HubError> {
+pub async fn workspace_open(
+    state: State<'_, Arc<Hub>>,
+    id: String,
+) -> Result<WorkspaceDto, HubError> {
     let workspace = workspace::open(&state, parse_id(&id)?)?;
     Ok(workspace.into())
 }
 
 #[tauri::command]
 pub async fn workspace_recent(
-    state: State<'_, Hub>,
+    state: State<'_, Arc<Hub>>,
     limit: Option<u32>,
 ) -> Result<Vec<WorkspaceDto>, HubError> {
     let workspaces = workspace::recent(&state, limit)?;

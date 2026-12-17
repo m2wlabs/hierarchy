@@ -18,6 +18,7 @@ import type { ImportedPlanDto } from "./bindings/ImportedPlanDto";
 import type { IntegrityReportDto } from "./bindings/IntegrityReportDto";
 import type { IssuedTokenDto } from "./bindings/IssuedTokenDto";
 import type { LeaseDto } from "./bindings/LeaseDto";
+import type { McpStatusDto } from "./bindings/McpStatusDto";
 import type { MergeOutcomeDto } from "./bindings/MergeOutcomeDto";
 import type { PlanTreeDto } from "./bindings/PlanTreeDto";
 import type { PlanVersionDto } from "./bindings/PlanVersionDto";
@@ -221,6 +222,11 @@ export const hub = {
   agentTokenRevoke: (id: string) =>
     call<AgentDto>("agent_token_revoke", { id }),
   agentList: () => call<AgentDto[]>("agent_list"),
+
+  // MCP server ------------------------------------------------------------
+  mcpStatus: () => call<McpStatusDto>("mcp_status"),
+  mcpStart: () => call<McpStatusDto>("mcp_start"),
+  mcpStop: () => call<McpStatusDto>("mcp_stop"),
 
   // Audit & diagnostics ---------------------------------------------------
   auditList: (filter: Partial<AuditFilterDto> = {}, limit = 100, offset = 0) =>

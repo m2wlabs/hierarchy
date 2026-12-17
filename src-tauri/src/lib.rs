@@ -38,7 +38,17 @@ pub fn run() {
 
             // Forward Hub events to the UI on a single channel after commit.
             let mut events = hub.events().subscribe();
-            app.manage(hub);
+            app.manage(hub.clone());
+            let mcp = std::sync::Arc::new(hierarchy_hub::mcp::McpManager::new());
+            app.manage(mcp.clone());
+            // Auto-start the loopback MCP server; failures are logged and
+            // shown in the MCP status (the app still runs without MCP).
+            let mcp_hub = hub.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Err(err) = mcp.start(mcp_hub).await {
+                    tracing::warn!(error = %err, "MCP server did not start");
+                }
+            });
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 use tokio::sync::broadcast::error::RecvError;
@@ -62,13 +72,13 @@ pub fn run() {
             tauri::async_runtime::spawn(async move {
                 loop {
                     let seconds = {
-                        let hub = sweeper.state::<hierarchy_hub::Hub>();
+                        let hub = sweeper.state::<std::sync::Arc<hierarchy_hub::Hub>>();
                         hierarchy_hub::lease::sweep_interval(&hub)
                     };
                     tokio::time::sleep(std::time::Duration::from_secs(seconds)).await;
                     let now = hierarchy_hub::clock::SystemClock::unix_ms();
                     let outcome = {
-                        let hub = sweeper.state::<hierarchy_hub::Hub>();
+                        let hub = sweeper.state::<std::sync::Arc<hierarchy_hub::Hub>>();
                         hierarchy_hub::lease::sweep(&hub, now)
                     };
                     if let Err(err) = outcome {
@@ -129,6 +139,9 @@ pub fn run() {
             commands::agents::agent_token_issue,
             commands::agents::agent_token_revoke,
             commands::agents::agent_list,
+            commands::mcp::mcp_status,
+            commands::mcp::mcp_start,
+            commands::mcp::mcp_stop,
         ])
         .run(tauri::generate_context!())
         .expect("error while building tauri application");

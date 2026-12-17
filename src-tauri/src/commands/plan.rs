@@ -8,6 +8,7 @@ use hierarchy_hub::plan::{self, ImportedPlan, PlanDraft, PlanVersion};
 use hierarchy_hub::state::{AdvanceReport, sign_off_stage};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::sync::Arc;
 use tauri::State;
 use ts_rs::TS;
 
@@ -112,7 +113,7 @@ impl From<AdvanceReport> for AdvanceReportDto {
 
 #[tauri::command]
 pub async fn plan_import(
-    state: State<'_, Hub>,
+    state: State<'_, Arc<Hub>>,
     project_id: String,
     draft: Value,
 ) -> Result<ImportedPlanDto, HubError> {
@@ -129,21 +130,21 @@ pub async fn plan_import(
 }
 
 #[tauri::command]
-pub async fn plan_get(state: State<'_, Hub>, id: String) -> Result<PlanVersionDto, HubError> {
+pub async fn plan_get(state: State<'_, Arc<Hub>>, id: String) -> Result<PlanVersionDto, HubError> {
     let plan = plan::get(&state, parse_plan_id(&id)?)?;
     Ok(plan.into())
 }
 
 /// Human-only: lock a draft plan version.
 #[tauri::command]
-pub async fn plan_lock(state: State<'_, Hub>, id: String) -> Result<PlanVersionDto, HubError> {
+pub async fn plan_lock(state: State<'_, Arc<Hub>>, id: String) -> Result<PlanVersionDto, HubError> {
     let locked_by = Actor::human().id.unwrap_or_else(|| "local-owner".into());
     let plan = plan::lock(&state, parse_plan_id(&id)?, &locked_by)?;
     Ok(plan.into())
 }
 
 #[tauri::command]
-pub async fn plan_tree(state: State<'_, Hub>, id: String) -> Result<PlanTreeDto, HubError> {
+pub async fn plan_tree(state: State<'_, Arc<Hub>>, id: String) -> Result<PlanTreeDto, HubError> {
     let plan_id = parse_plan_id(&id)?;
     let plan = plan::get(&state, plan_id)?;
     let stages = plan::tree(&state, plan_id)?;
@@ -188,7 +189,7 @@ pub async fn plan_tree(state: State<'_, Hub>, id: String) -> Result<PlanTreeDto,
 /// advancement.
 #[tauri::command]
 pub async fn stage_sign_off(
-    state: State<'_, Hub>,
+    state: State<'_, Arc<Hub>>,
     stage_id: String,
     signed_by: Option<String>,
 ) -> Result<AdvanceReportDto, HubError> {

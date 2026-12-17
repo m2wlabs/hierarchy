@@ -471,6 +471,26 @@ Backed settings keys (all computer scope unless noted; values JSON in SQLite):
   declared_capabilities, trust_state, status, last_seen_at, created_at }`.
 - Screen: **Settings > Agents** table; empty state: "No agents yet."
 
+## MCP server commands (Phase 2)
+
+See `mcp-dev.md` for the HTTP endpoint, bearer auth, Host/Origin checks, rate
+limit and the 12 MCP tools.
+
+### `mcp_status`
+- Args: none. Returns: `McpStatusDto { running, port, url, error }`.
+- Screen: **Settings > Agents > MCP server** shows running/stopped, the
+  endpoint URL with a copy button, and any start error.
+
+### `mcp_start`
+- Args: none. Returns: `McpStatusDto`. Starts the loopback server on the
+  `hub.port` computer setting (or an ephemeral port persisted back to
+  `hub.port`). Emits `mcp.status`. Idempotent when already running.
+- Errors: `input.invalid` (port out of range), `internal` (bind failure).
+
+### `mcp_stop`
+- Args: none. Returns: `McpStatusDto` (`running: false`, last port/url kept).
+  Emits `mcp.status`. Idempotent when already stopped.
+
 ## Phase 2 events (payload notes)
 
 | Kind | Entity | `data` fields | UI reaction |

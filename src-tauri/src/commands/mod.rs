@@ -6,6 +6,7 @@
 pub mod agents;
 pub mod audit;
 pub mod cost;
+pub mod mcp;
 pub mod plan;
 pub mod project;
 pub mod settings;

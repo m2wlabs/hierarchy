@@ -1,0 +1,824 @@
+//! End-to-end MCP tests: a real `rmcp` Streamable-HTTP client drives a full
+//! task lifecycle against the loopback server, plus the required negatives
+//! (self-review, zombie lease, missing/revoked token, contended lock).
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::{Arc, Mutex};
+
+use hierarchy_hub::Hub;
+use hierarchy_hub::agents::{self, NewAgent};
+use hierarchy_hub::clock::FakeClock;
+use hierarchy_hub::db::Db;
+use hierarchy_hub::ids::{ProjectId, TaskId};
+use hierarchy_hub::mcp::McpManager;
+use hierarchy_hub::plan;
+use hierarchy_hub::project::{self, NewProject};
+use hierarchy_hub::security::{Secret, SecretStore};
+use hierarchy_hub::task::repo as task_repo;
+use hierarchy_hub::tier::Tier;
+use hierarchy_hub::workspace::{self, CreateWorkspace};
+use rmcp::model::{
+    CallToolRequestParams, ClientCapabilities, ClientConfig, Implementation, ProtocolVersion,
+};
+use rmcp::transport::StreamableHttpClientTransport;
+use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
+use rmcp::{ClientLifecycleMode, ClientServiceExt};
+use serde_json::{Value, json};
+
+#[derive(Default)]
+struct TestStore {
+    entries: Mutex<HashMap<String, Vec<u8>>>,
+}
+
+impl SecretStore for TestStore {
+    fn get(&self, name: &str) -> hierarchy_hub::error::HubResult<Option<Secret<Vec<u8>>>> {
+        let entries = self.entries.lock().unwrap();
+        Ok(entries.get(name).cloned().map(Secret::new))
+    }
+
+    fn set(&self, name: &str, value: Secret<Vec<u8>>) -> hierarchy_hub::error::HubResult<()> {
+        self.entries
+            .lock()
+            .unwrap()
+            .insert(name.to_string(), value.into_inner());
+        Ok(())
+    }
+
+    fn delete(&self, name: &str) -> hierarchy_hub::error::HubResult<()> {
+        self.entries.lock().unwrap().remove(name);
+        Ok(())
+    }
+}
+
+struct Fixture {
+    _tmp: tempfile::TempDir,
+    hub: Arc<Hub>,
+    clock: Arc<FakeClock>,
+    project_id: ProjectId,
+    repo: PathBuf,
+    worker_token: String,
+    worker2_token: String,
+    reviewer_token: String,
+    task_a: TaskId,
+    task_b: TaskId,
+    task_c: TaskId,
+    manager: Arc<McpManager>,
+    url: String,
+}
+
+fn git(dir: &Path, args: &[&str]) -> std::process::Output {
+    Command::new("git")
+        .current_dir(dir)
+        .args(args)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .output()
+        .expect("git must be available for MCP integration tests")
+}
+
+fn git_ok(dir: &Path, args: &[&str]) -> String {
+    let output = git(dir, args);
+    assert!(
+        output.status.success(),
+        "git {:?} failed: {}",
+        args,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
+fn init_repo(repo: &Path) {
+    std::fs::create_dir_all(repo).unwrap();
+    git_ok(repo, &["init", "-b", "main"]);
+    git_ok(repo, &["config", "user.name", "MCP Test"]);
+    git_ok(repo, &["config", "user.email", "mcp-test@example.com"]);
+    git_ok(repo, &["config", "commit.gpgsign", "false"]);
+    std::fs::write(repo.join("README.md"), "base\n").unwrap();
+    git_ok(repo, &["add", "-A"]);
+    git_ok(repo, &["commit", "-m", "initial commit"]);
+}
+
+fn issue_token(hub: &Hub, name: &str, tier: Tier) -> String {
+    let issued = agents::issue_token(
+        hub,
+        NewAgent {
+            name: name.to_string(),
+            provider: "openai".to_string(),
+            model: "gpt-4o-mini".to_string(),
+            tier,
+            declared_capabilities: vec![],
+        },
+    )
+    .expect("issue token");
+    issued.token.expose_secret().clone()
+}
+
+fn draft() -> Value {
+    json!({
+        "schema_version": 1,
+        "stages": [{
+            "name": "Stage One",
+            "description": "Lifecycle stage",
+            "entry_criteria": ["Spec approved"],
+            "exit_criteria": [
+                { "type": "all_phases_complete" },
+                { "type": "no_blocked_tasks" },
+                { "type": "all_tasks_have_evidence" }
+            ],
+            "phases": [{
+                "name": "Phase One",
+                "tasks": [
+                    {
+                        "key": "a",
+                        "title": "Task a",
+                        "description": "first task",
+                        "min_tier": "worker",
+                        "required_evidence": [{ "kind": "command_result" }],
+                        "lock_keys": ["shared"],
+                        "touches_paths": ["a.txt"]
+                    },
+                    {
+                        "key": "b",
+                        "title": "Task b",
+                        "description": "dependent task",
+                        "min_tier": "worker",
+                        "required_evidence": [{ "kind": "test_output" }],
+                        "depends_on": ["a"],
+                        "lock_keys": ["shared"],
+                        "touches_paths": ["b.txt"]
+                    },
+                    {
+                        "key": "c",
+                        "title": "Task c",
+                        "description": "contended task",
+                        "min_tier": "worker",
+                        "required_evidence": [{ "kind": "command_result" }],
+                        "lock_keys": ["shared"],
+                        "touches_paths": ["c.txt"]
+                    }
+                ]
+            }]
+        }]
+    })
+}
+
+async fn setup() -> Fixture {
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("data");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    let repo = tmp.path().join("repo");
+    init_repo(&repo);
+
+    let db = Db::open_in_memory(&Secret::new([17u8; 32])).unwrap();
+    db.migrate(0).unwrap();
+    let clock = Arc::new(FakeClock::new(10_000));
+    let hub = Arc::new(Hub::new(
+        db,
+        clock.clone(),
+        Box::new(TestStore::default()),
+        data_dir,
+    ));
+
+    let workspace = workspace::create(
+        &hub,
+        CreateWorkspace {
+            name: "MCP WS".into(),
+            description: None,
+            root_path: None,
+        },
+    )
+    .unwrap();
+    let project = project::create(
+        &hub,
+        NewProject {
+            workspace_id: workspace.id,
+            name: "MCP Project".into(),
+            repo_path: repo.to_string_lossy().into_owned(),
+            base_branch: Some("main".into()),
+        },
+    )
+    .unwrap();
+
+    let parsed: plan::PlanDraft = serde_json::from_value(draft()).unwrap();
+    let imported = plan::import(&hub, project.id, parsed).unwrap();
+    let locked = plan::lock(&hub, imported.plan_version_id, "tester").unwrap();
+
+    let tasks = hub
+        .db()
+        .read(|conn| task_repo::list_by_plan(conn, locked.id))
+        .unwrap();
+    let find = |title: &str| {
+        tasks
+            .iter()
+            .find(|task| task.title == title)
+            .unwrap_or_else(|| panic!("missing task {title}"))
+            .id
+    };
+    let task_a = find("Task a");
+    let task_b = find("Task b");
+    let task_c = find("Task c");
+
+    let worker_token = issue_token(&hub, "worker-1", Tier::Worker);
+    let worker2_token = issue_token(&hub, "worker-2", Tier::Worker);
+    let reviewer_token = issue_token(&hub, "reviewer-1", Tier::Reviewer);
+
+    let manager = Arc::new(McpManager::new());
+    let status = manager.start(hub.clone()).await.expect("start MCP");
+    assert!(status.running);
+    let url = status.url.expect("running status has url");
+
+    Fixture {
+        _tmp: tmp,
+        hub,
+        clock,
+        project_id: project.id,
+        repo,
+        worker_token,
+        worker2_token,
+        reviewer_token,
+        task_a,
+        task_b,
+        task_c,
+        manager,
+        url,
+    }
+}
+
+type Client = rmcp::service::RunningService<rmcp::RoleClient, ClientConfig>;
+
+async fn connect(url: &str, token: &str) -> Client {
+    let transport = StreamableHttpClientTransport::with_client(
+        reqwest::Client::new(),
+        // `auth_header` takes the raw bearer token (it adds the `Bearer ` prefix).
+        StreamableHttpClientTransportConfig::with_uri(url.to_string()).auth_header(token),
+    );
+    let client_info = ClientConfig::new(
+        ClientCapabilities::default(),
+        Implementation::new("hierarchy-mcp-test", "0.1.0"),
+    );
+    client_info
+        .serve_with_lifecycle(
+            transport,
+            ClientLifecycleMode::Auto {
+                preferred_versions: vec![ProtocolVersion::V_2026_07_28],
+                legacy_version: Some(ProtocolVersion::V_2025_11_25),
+            },
+        )
+        .await
+        .expect("MCP client connects")
+}
+
+/// Call a tool and return `(is_error, parsed JSON body)`.
+async fn call(client: &Client, name: &str, args: Value) -> (bool, Value) {
+    let params = CallToolRequestParams::new(name.to_string())
+        .with_arguments(args.as_object().cloned().unwrap_or_default());
+    let result = client.call_tool(params).await.expect("tool call transport");
+    let text = result
+        .content
+        .iter()
+        .filter_map(|block| block.as_text())
+        .map(|text| text.text.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let parsed: Value = serde_json::from_str(&text).unwrap_or(Value::String(text));
+    (result.is_error.unwrap_or(false), parsed)
+}
+
+fn error_code(body: &Value) -> &str {
+    body["error"]["code"].as_str().unwrap_or("<missing code>")
+}
+
+fn audit_count(hub: &Hub) -> i64 {
+    hub.db()
+        .read(|conn| Ok(conn.query_row("SELECT count(*) FROM audit_log", [], |row| row.get(0))?))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn full_lifecycle_over_mcp_merges_and_unlocks_dependent() {
+    let fx = setup().await;
+    let worker = connect(&fx.url, &fx.worker_token).await;
+    let reviewer = connect(&fx.url, &fx.reviewer_token).await;
+
+    let tools = worker.list_all_tools().await.unwrap();
+    let names: Vec<&str> = tools.iter().map(|tool| tool.name.as_ref()).collect();
+    for expected in [
+        "register_agent",
+        "get_project_state",
+        "get_available_tasks",
+        "get_task_context",
+        "claim_task",
+        "renew_task_lock",
+        "release_task",
+        "post_evidence",
+        "request_review",
+        "get_review_queue",
+        "post_review",
+        "report_usage",
+    ] {
+        assert!(
+            names.contains(&expected),
+            "missing tool {expected}: {names:?}"
+        );
+    }
+
+    let (is_error, registered) = call(&worker, "register_agent", json!({})).await;
+    assert!(!is_error, "{registered}");
+    assert_eq!(registered["name"], "worker-1");
+    assert_eq!(registered["tier"], "worker");
+
+    let (is_error, state) = call(
+        &worker,
+        "get_project_state",
+        json!({ "project_id": fx.project_id.to_string() }),
+    )
+    .await;
+    assert!(!is_error, "{state}");
+    assert_eq!(state["plan"]["status"], "locked");
+    assert_eq!(state["stages"][0]["status"], "active");
+
+    // Only Task a is available initially (b depends on a; c is also free but
+    // has no unmet dependency, so both a and c are listed).
+    let (is_error, available) = call(
+        &worker,
+        "get_available_tasks",
+        json!({ "project_id": fx.project_id.to_string() }),
+    )
+    .await;
+    assert!(!is_error, "{available}");
+    let available_ids: Vec<String> = available["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|task| task["id"].as_str().unwrap().to_string())
+        .collect();
+    assert!(available_ids.contains(&fx.task_a.to_string()));
+    assert!(available_ids.contains(&fx.task_c.to_string()));
+    assert!(!available_ids.contains(&fx.task_b.to_string()));
+
+    // Claim + start: grants a lease with a fencing token and creates the worktree.
+    let (is_error, claim) = call(
+        &worker,
+        "claim_task",
+        json!({ "task_id": fx.task_a.to_string() }),
+    )
+    .await;
+    assert!(!is_error, "{claim}");
+    assert_eq!(claim["task"]["state"], "in_progress");
+    let token = claim["lease"]["fencing_token"]
+        .as_i64()
+        .expect("fencing token");
+    let worktree = PathBuf::from(
+        claim["task"]["worktree_path"]
+            .as_str()
+            .expect("worktree path"),
+    );
+    assert!(
+        worktree.is_dir(),
+        "worktree must exist at {}",
+        worktree.display()
+    );
+
+    let (is_error, renewed) = call(
+        &worker,
+        "renew_task_lock",
+        json!({ "task_id": fx.task_a.to_string(), "fencing_token": token }),
+    )
+    .await;
+    assert!(!is_error, "{renewed}");
+    assert_eq!(renewed["fencing_token"], token);
+    assert_eq!(renewed["renewals"], 1);
+
+    let (is_error, context) = call(
+        &worker,
+        "get_task_context",
+        json!({ "task_id": fx.task_a.to_string() }),
+    )
+    .await;
+    assert!(!is_error, "{context}");
+    assert_eq!(context["task"]["state"], "in_progress");
+    assert_eq!(context["lessons"], json!([]));
+    assert_eq!(context["dependencies"], json!([]));
+
+    // Commit real work on the task branch so the merge gate has something to merge.
+    std::fs::write(worktree.join("a.txt"), "from task a\n").unwrap();
+    git_ok(&worktree, &["add", "-A"]);
+    git_ok(&worktree, &["commit", "-m", "task a work"]);
+
+    let (is_error, posted) = call(
+        &worker,
+        "post_evidence",
+        json!({
+            "task_id": fx.task_a.to_string(),
+            "fencing_token": token,
+            "kind": "command_result",
+            "payload": { "command": "echo ok", "stdout": "ok" }
+        }),
+    )
+    .await;
+    assert!(!is_error, "{posted}");
+    assert_eq!(posted["task"]["state"], "in_review");
+
+    let (is_error, confirmed) = call(
+        &worker,
+        "request_review",
+        json!({ "task_id": fx.task_a.to_string() }),
+    )
+    .await;
+    assert!(!is_error, "{confirmed}");
+    assert_eq!(confirmed["task"]["state"], "in_review");
+
+    let (is_error, queue) = call(&reviewer, "get_review_queue", json!({})).await;
+    assert!(!is_error, "{queue}");
+    let entry = queue["queue"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["task"]["id"] == fx.task_a.to_string())
+        .expect("task a in review queue");
+    let evidence = entry["latest_evidence"].as_array().unwrap();
+    assert_eq!(evidence.len(), 1);
+    let evaluated = json!([{
+        "id": evidence[0]["id"],
+        "checksum_sha256": evidence[0]["checksum_sha256"],
+    }]);
+
+    // Reviewer approves; the merge gate merges the task branch.
+    let (is_error, reviewed) = call(
+        &reviewer,
+        "post_review",
+        json!({
+            "task_id": fx.task_a.to_string(),
+            "approved": true,
+            "feedback": "looks good",
+            "inspected_evidence": evaluated
+        }),
+    )
+    .await;
+    assert!(!is_error, "{reviewed}");
+    assert_eq!(reviewed["task"]["state"], "approved");
+    assert_eq!(reviewed["task"]["merge_status"], "merged");
+    assert_eq!(reviewed["merge"]["merged"], true);
+    assert!(
+        reviewed["merge"]["changed_files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|file| file.as_str().unwrap().contains("a.txt")),
+        "merge must report a.txt as changed: {reviewed}"
+    );
+
+    // The dependent task unlocks only after the merge.
+    let (is_error, available) = call(
+        &worker,
+        "get_available_tasks",
+        json!({ "project_id": fx.project_id.to_string() }),
+    )
+    .await;
+    assert!(!is_error, "{available}");
+    let available_ids: Vec<String> = available["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|task| task["id"].as_str().unwrap().to_string())
+        .collect();
+    assert!(
+        available_ids.contains(&fx.task_b.to_string()),
+        "dependent task b must unlock after merge: {available}"
+    );
+
+    // Merged commits are on the integration branch only; the user's base branch
+    // and checkout are untouched.
+    let project = project::get(&fx.hub, fx.project_id).unwrap();
+    let integration_branch = project
+        .integration_branch
+        .expect("integration branch recorded");
+    assert_eq!(
+        git_ok(&fx.repo, &["show", &format!("{integration_branch}:a.txt")]),
+        "from task a"
+    );
+    assert!(
+        !git(&fx.repo, &["show", "main:a.txt"]).status.success(),
+        "base branch must not contain task work"
+    );
+    assert_eq!(
+        std::fs::read_to_string(fx.repo.join("README.md")).unwrap(),
+        "base\n",
+        "user checkout must stay untouched"
+    );
+
+    // Usage reporting works through MCP and the audit chain stays valid.
+    let (is_error, usage) = call(
+        &worker,
+        "report_usage",
+        json!({
+            "project_id": fx.project_id.to_string(),
+            "task_id": fx.task_a.to_string(),
+            "provider": "openai",
+            "model": "gpt-4o-mini",
+            "input_tokens": 1000,
+            "output_tokens": 500
+        }),
+    )
+    .await;
+    assert!(!is_error, "{usage}");
+    assert!(usage["cost_micro_usd"].as_i64().unwrap() > 0);
+
+    let chain = fx
+        .hub
+        .db()
+        .read(|conn| hierarchy_hub::audit::verify_chain(conn, Default::default()))
+        .unwrap();
+    assert!(chain.ok, "audit chain must verify after the full lifecycle");
+    let agent_rows: i64 = fx
+        .hub
+        .db()
+        .read(|conn| {
+            Ok(conn.query_row(
+                "SELECT count(*) FROM audit_log WHERE action = 'mcp.tool_called' AND actor_type = 'agent'",
+                [],
+                |row| row.get(0),
+            )?)
+        })
+        .unwrap();
+    assert!(
+        agent_rows >= 10,
+        "each tool call must be audited as agent ({agent_rows})"
+    );
+
+    worker.cancel().await.ok();
+    reviewer.cancel().await.ok();
+    fx.manager.stop(&fx.hub).await.unwrap();
+}
+
+#[tokio::test]
+async fn missing_or_revoked_tokens_and_bad_origin_are_rejected_before_tools() {
+    let fx = setup().await;
+    let http = reqwest::Client::new();
+    let init_body = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-11-25",
+            "capabilities": {},
+            "clientInfo": { "name": "raw-test", "version": "0.1" }
+        }
+    });
+    let send = |headers: Vec<(&'static str, String)>| {
+        let request = http
+            .post(&fx.url)
+            .header("content-type", "application/json")
+            .header("accept", "application/json, text/event-stream");
+        headers
+            .into_iter()
+            .fold(request, |request, (name, value)| {
+                request.header(name, value)
+            })
+            .body(init_body.to_string())
+            .send()
+    };
+
+    // No Authorization header.
+    let response = send(vec![]).await.unwrap();
+    assert_eq!(response.status().as_u16(), 401, "missing token must be 401");
+
+    // Malformed scheme.
+    let response = send(vec![("authorization", "Basic dXNlcjpwYXNz".into())])
+        .await
+        .unwrap();
+    assert_eq!(response.status().as_u16(), 401, "non-bearer must be 401");
+
+    // Unknown token.
+    let response = send(vec![("authorization", "Bearer hier_deadbeef".into())])
+        .await
+        .unwrap();
+    assert_eq!(response.status().as_u16(), 401, "unknown token must be 401");
+
+    // Revoked token.
+    let revocable = issue_token(&fx.hub, "revoked-agent", Tier::Worker);
+    let agent = agents::list(&fx.hub)
+        .unwrap()
+        .into_iter()
+        .find(|agent| agent.name == "revoked-agent")
+        .unwrap();
+    agents::revoke_token(&fx.hub, agent.id).unwrap();
+    let response = send(vec![("authorization", format!("Bearer {revocable}"))])
+        .await
+        .unwrap();
+    assert_eq!(response.status().as_u16(), 401, "revoked token must be 401");
+
+    // Tokens issued above are the only audit rows written; none came from HTTP.
+    let before = audit_count(&fx.hub);
+
+    // Foreign Origin with a valid token.
+    let response = send(vec![
+        ("authorization", format!("Bearer {}", fx.worker_token)),
+        ("origin", "http://evil.example".into()),
+    ])
+    .await
+    .unwrap();
+    assert_eq!(
+        response.status().as_u16(),
+        403,
+        "foreign origin must be 403"
+    );
+
+    // Rejected requests must not run any tool or touch the audit log.
+    assert_eq!(
+        audit_count(&fx.hub),
+        before,
+        "rejected requests must not reach any tool"
+    );
+    fx.manager.stop(&fx.hub).await.unwrap();
+}
+
+#[tokio::test]
+async fn self_review_is_rejected_over_mcp() {
+    let fx = setup().await;
+    // A reviewer-tier agent that authors the work still cannot approve it.
+    let author_token = issue_token(&fx.hub, "author-reviewer", Tier::Reviewer);
+    let author = connect(&fx.url, &author_token).await;
+
+    let (is_error, claim) = call(
+        &author,
+        "claim_task",
+        json!({ "task_id": fx.task_a.to_string() }),
+    )
+    .await;
+    assert!(!is_error, "{claim}");
+    let token = claim["lease"]["fencing_token"].as_i64().unwrap();
+    let (is_error, posted) = call(
+        &author,
+        "post_evidence",
+        json!({
+            "task_id": fx.task_a.to_string(),
+            "fencing_token": token,
+            "kind": "command_result",
+            "payload": { "stdout": "ok" }
+        }),
+    )
+    .await;
+    assert!(!is_error, "{posted}");
+    assert_eq!(posted["task"]["state"], "in_review");
+
+    let (is_error, queue) = call(&author, "get_review_queue", json!({})).await;
+    assert!(!is_error, "{queue}");
+    let evidence = &queue["queue"][0]["latest_evidence"][0];
+    let (is_error, reviewed) = call(
+        &author,
+        "post_review",
+        json!({
+            "task_id": fx.task_a.to_string(),
+            "approved": true,
+            "feedback": "approving my own work",
+            "inspected_evidence": [{ "id": evidence["id"], "checksum_sha256": evidence["checksum_sha256"] }]
+        }),
+    )
+    .await;
+    assert!(is_error, "self-review must fail: {reviewed}");
+    assert_eq!(error_code(&reviewed), "review.self_review");
+
+    author.cancel().await.ok();
+    fx.manager.stop(&fx.hub).await.unwrap();
+}
+
+#[tokio::test]
+async fn zombie_agent_cannot_post_evidence_or_renew_after_lease_expiry() {
+    let fx = setup().await;
+    let zombie = connect(&fx.url, &fx.worker_token).await;
+    let next = connect(&fx.url, &fx.worker2_token).await;
+
+    let (is_error, claim) = call(
+        &zombie,
+        "claim_task",
+        json!({ "task_id": fx.task_a.to_string() }),
+    )
+    .await;
+    assert!(!is_error, "{claim}");
+    let old_token = claim["lease"]["fencing_token"].as_i64().unwrap();
+
+    // Expire the lease without running the sweeper: the next claim reclaims it.
+    fx.clock
+        .advance(hierarchy_hub::lease::DEFAULT_LEASE_MINUTES * 60_000 + 1_000);
+    let (is_error, reclaim) = call(
+        &next,
+        "claim_task",
+        json!({ "task_id": fx.task_a.to_string() }),
+    )
+    .await;
+    assert!(
+        !is_error,
+        "second worker must be able to claim the expired task: {reclaim}"
+    );
+    let new_token = reclaim["lease"]["fencing_token"].as_i64().unwrap();
+    assert_ne!(old_token, new_token, "fencing tokens must increase");
+
+    let (is_error, evidence) = call(
+        &zombie,
+        "post_evidence",
+        json!({
+            "task_id": fx.task_a.to_string(),
+            "fencing_token": old_token,
+            "kind": "command_result",
+            "payload": { "stdout": "zombie write" }
+        }),
+    )
+    .await;
+    assert!(is_error, "zombie evidence must be rejected: {evidence}");
+    assert_eq!(error_code(&evidence), "lease.stale");
+
+    let (is_error, renew) = call(
+        &zombie,
+        "renew_task_lock",
+        json!({ "task_id": fx.task_a.to_string(), "fencing_token": old_token }),
+    )
+    .await;
+    assert!(is_error, "zombie renewal must be rejected: {renew}");
+    assert_eq!(error_code(&renew), "lease.stale");
+
+    let (is_error, release) = call(
+        &zombie,
+        "release_task",
+        json!({ "task_id": fx.task_a.to_string(), "fencing_token": old_token }),
+    )
+    .await;
+    assert!(is_error, "zombie release must be rejected: {release}");
+    assert_eq!(error_code(&release), "lease.stale");
+
+    // The current holder is unaffected and can continue.
+    let (is_error, posted) = call(
+        &next,
+        "post_evidence",
+        json!({
+            "task_id": fx.task_a.to_string(),
+            "fencing_token": new_token,
+            "kind": "command_result",
+            "payload": { "stdout": "ok" }
+        }),
+    )
+    .await;
+    assert!(!is_error, "{posted}");
+    assert_eq!(posted["task"]["state"], "in_review");
+
+    zombie.cancel().await.ok();
+    next.cancel().await.ok();
+    fx.manager.stop(&fx.hub).await.unwrap();
+}
+
+#[tokio::test]
+async fn contended_lock_hides_task_and_rejects_claim() {
+    let fx = setup().await;
+    let first = connect(&fx.url, &fx.worker_token).await;
+    let second = connect(&fx.url, &fx.worker2_token).await;
+
+    let (is_error, claim) = call(
+        &first,
+        "claim_task",
+        json!({ "task_id": fx.task_a.to_string() }),
+    )
+    .await;
+    assert!(!is_error, "{claim}");
+
+    // Task c shares lock key `shared` with Task a, so it is hidden and rejected.
+    let (is_error, available) = call(
+        &second,
+        "get_available_tasks",
+        json!({ "project_id": fx.project_id.to_string() }),
+    )
+    .await;
+    assert!(!is_error, "{available}");
+    let ids: Vec<String> = available["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|task| task["id"].as_str().unwrap().to_string())
+        .collect();
+    assert!(
+        !ids.contains(&fx.task_c.to_string()),
+        "contended task c must be hidden: {available}"
+    );
+
+    let (is_error, contended) = call(
+        &second,
+        "claim_task",
+        json!({ "task_id": fx.task_c.to_string() }),
+    )
+    .await;
+    assert!(is_error, "contended claim must fail: {contended}");
+    assert_eq!(error_code(&contended), "lock.contended");
+
+    let (is_error, dependent) = call(
+        &second,
+        "claim_task",
+        json!({ "task_id": fx.task_b.to_string() }),
+    )
+    .await;
+    assert!(is_error, "dependent claim must fail: {dependent}");
+    assert_eq!(error_code(&dependent), "task.dependencies_not_ready");
+
+    first.cancel().await.ok();
+    second.cancel().await.ok();
+    fx.manager.stop(&fx.hub).await.unwrap();
+}

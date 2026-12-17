@@ -16,7 +16,7 @@ use hierarchy_hub::security::keychain::{self, KeychainStore, SERVICE_NAME};
 use tauri::Manager;
 
 /// Build the Hub for this app instance.
-pub fn start(app: &tauri::App) -> Result<Hub, Box<dyn std::error::Error>> {
+pub fn start(app: &tauri::App) -> Result<Arc<Hub>, Box<dyn std::error::Error>> {
     let data_dir = app.path().app_data_dir()?;
     std::fs::create_dir_all(&data_dir)?;
 
@@ -48,8 +48,14 @@ pub fn start(app: &tauri::App) -> Result<Hub, Box<dyn std::error::Error>> {
         }));
     }
 
-    // 5. The Hub itself.
-    let hub = Hub::new(db, Arc::new(SystemClock), Box::new(secrets), data_dir);
+    // 5. The Hub itself. It is shared as an `Arc` so the loopback MCP server
+    //    and the Tauri shell use the same instance (same DB mutex, same clock).
+    let hub = Arc::new(Hub::new(
+        db,
+        Arc::new(SystemClock),
+        Box::new(secrets),
+        data_dir,
+    ));
 
     // 6. Crash recovery: reclaim expired leases, reconcile worktrees, report
     //    inconsistent tasks. Nothing is silently fixed.

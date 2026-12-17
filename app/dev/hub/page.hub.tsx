@@ -11,6 +11,7 @@ import type { BudgetUsageDto } from "@/lib/hub/bindings/BudgetUsageDto";
 import type { EscalationDto } from "@/lib/hub/bindings/EscalationDto";
 import type { IntegrityReportDto } from "@/lib/hub/bindings/IntegrityReportDto";
 import type { LeaseDto } from "@/lib/hub/bindings/LeaseDto";
+import type { McpStatusDto } from "@/lib/hub/bindings/McpStatusDto";
 import type { PlanTreeDto } from "@/lib/hub/bindings/PlanTreeDto";
 import type { ProjectDto } from "@/lib/hub/bindings/ProjectDto";
 import type { RecoveryReportDto } from "@/lib/hub/bindings/RecoveryReportDto";
@@ -61,22 +62,25 @@ function HubDevPanel() {
   const [agentTier, setAgentTier] = useState<AgentTier>("worker");
   const [agents, setAgents] = useState<AgentDto[]>([]);
   const [issuedToken, setIssuedToken] = useState<string | null>(null);
+  const [mcp, setMcp] = useState<McpStatusDto | null>(null);
 
   const refresh = useCallback(async () => {
     try {
-      const [list, page, agentList, escalationsList, costMeters] =
+      const [list, page, agentList, escalationsList, costMeters, mcpStatus] =
         await Promise.all([
           hub.workspaceList(true),
           hub.auditList({}, 50, 0),
           hub.agentList(),
           hub.escalationList(),
           hub.costMeters(),
+          hub.mcpStatus(),
         ]);
       setWorkspaces(list);
       setAudit(page.records);
       setAgents(agentList);
       setEscalations(escalationsList);
       setMeters(costMeters);
+      setMcp(mcpStatus);
 
       const activeWorkspace =
         workspaceId || list.find((w) => w.status === "active")?.id || "";
@@ -911,6 +915,34 @@ function HubDevPanel() {
             )}
           </tbody>
         </table>
+      </section>
+
+      <section className="flex flex-col gap-3">
+        <div className="flex items-center gap-3">
+          <h2 className="font-semibold">MCP server</h2>
+          <button
+            className="rounded border px-2 py-0.5"
+            disabled={mcp?.running}
+            onClick={() => run(() => hub.mcpStart())}
+          >
+            Start
+          </button>
+          <button
+            className="rounded border px-2 py-0.5"
+            disabled={!mcp?.running}
+            onClick={() => run(() => hub.mcpStop())}
+          >
+            Stop
+          </button>
+        </div>
+        {mcp ? (
+          <p className="rounded border border-neutral-300 bg-neutral-50 p-2 font-mono text-xs">
+            {mcp.running
+              ? `Running at ${mcp.url} (port ${mcp.port})`
+              : `Stopped on port ${mcp.port ?? "unset"}`}
+            {mcp.error ? ` | Error: ${mcp.error}` : ""}
+          </p>
+        ) : null}
       </section>
 
       <section className="flex flex-col gap-3">

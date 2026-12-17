@@ -13,6 +13,7 @@ use hierarchy_hub::state::{EventInput, TaskEvent};
 use hierarchy_hub::task::{Task, repo};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::sync::Arc;
 use tauri::State;
 use ts_rs::TS;
 
@@ -251,7 +252,7 @@ impl From<MergeOutcome> for MergeOutcomeDto {
 
 #[tauri::command]
 pub async fn task_list(
-    state: State<'_, Hub>,
+    state: State<'_, Arc<Hub>>,
     plan_id: Option<String>,
     project_id: Option<String>,
 ) -> Result<Vec<TaskDto>, HubError> {
@@ -284,7 +285,7 @@ pub async fn task_list(
 }
 
 #[tauri::command]
-pub async fn task_get(state: State<'_, Hub>, id: String) -> Result<TaskDto, HubError> {
+pub async fn task_get(state: State<'_, Arc<Hub>>, id: String) -> Result<TaskDto, HubError> {
     let task = state
         .db()
         .read(|conn| repo::get(conn, parse_task_id(&id)?))?
@@ -294,7 +295,7 @@ pub async fn task_get(state: State<'_, Hub>, id: String) -> Result<TaskDto, HubE
 
 #[tauri::command]
 pub async fn task_history(
-    state: State<'_, Hub>,
+    state: State<'_, Arc<Hub>>,
     task_id: String,
 ) -> Result<Vec<TransitionDto>, HubError> {
     let rows = state
@@ -306,7 +307,7 @@ pub async fn task_history(
 /// Human-only: release the lease and locks of a task and return it to pending.
 #[tauri::command]
 pub async fn task_force_release(
-    state: State<'_, Hub>,
+    state: State<'_, Arc<Hub>>,
     task_id: String,
 ) -> Result<TaskDto, HubError> {
     let result = state.apply_event(
@@ -323,7 +324,7 @@ pub async fn task_force_release(
 
 /// Human-only: resume a blocked task to its `resume_to` state.
 #[tauri::command]
-pub async fn task_resume(state: State<'_, Hub>, task_id: String) -> Result<TaskDto, HubError> {
+pub async fn task_resume(state: State<'_, Arc<Hub>>, task_id: String) -> Result<TaskDto, HubError> {
     let result = state.apply_event(
         parse_task_id(&task_id)?,
         TaskEvent::Resume,
@@ -335,7 +336,7 @@ pub async fn task_resume(state: State<'_, Hub>, task_id: String) -> Result<TaskD
 
 #[tauri::command]
 pub async fn lease_active(
-    state: State<'_, Hub>,
+    state: State<'_, Arc<Hub>>,
     task_id: String,
 ) -> Result<Option<LeaseDto>, HubError> {
     let lease = state
@@ -346,7 +347,7 @@ pub async fn lease_active(
 
 #[tauri::command]
 pub async fn evidence_list(
-    state: State<'_, Hub>,
+    state: State<'_, Arc<Hub>>,
     task_id: String,
 ) -> Result<Vec<EvidenceDto>, HubError> {
     let evidence = state
@@ -357,7 +358,7 @@ pub async fn evidence_list(
 
 #[tauri::command]
 pub async fn review_queue(
-    state: State<'_, Hub>,
+    state: State<'_, Arc<Hub>>,
     plan_id: Option<String>,
 ) -> Result<Vec<TaskDto>, HubError> {
     let plan = plan_id
@@ -374,7 +375,7 @@ pub async fn review_queue(
 }
 
 #[tauri::command]
-pub async fn escalation_list(state: State<'_, Hub>) -> Result<Vec<EscalationDto>, HubError> {
+pub async fn escalation_list(state: State<'_, Arc<Hub>>) -> Result<Vec<EscalationDto>, HubError> {
     let list = state.db().read(escalation::list)?;
     Ok(list.into_iter().map(Into::into).collect())
 }
@@ -383,7 +384,7 @@ pub async fn escalation_list(state: State<'_, Hub>) -> Result<Vec<EscalationDto>
 /// `amend_feedback`).
 #[tauri::command]
 pub async fn escalation_resolve(
-    state: State<'_, Hub>,
+    state: State<'_, Arc<Hub>>,
     escalation_id: String,
     action: String,
     note: Option<String>,
@@ -403,7 +404,7 @@ pub async fn escalation_resolve(
 /// Human-only: retry a failed or pending merge for an approved task.
 #[tauri::command]
 pub async fn merge_retry(
-    state: State<'_, Hub>,
+    state: State<'_, Arc<Hub>>,
     task_id: String,
 ) -> Result<MergeOutcomeDto, HubError> {
     let outcome = merge::merge_retry(&state, parse_task_id(&task_id)?, &Actor::human())?;
@@ -412,7 +413,7 @@ pub async fn merge_retry(
 
 #[tauri::command]
 pub async fn git_task_diff(
-    state: State<'_, Hub>,
+    state: State<'_, Arc<Hub>>,
     task_id: String,
 ) -> Result<TaskDiffDto, HubError> {
     let diff = merge::task_diff(&state, parse_task_id(&task_id)?)?;
@@ -421,7 +422,7 @@ pub async fn git_task_diff(
 
 #[tauri::command]
 pub async fn git_worktree_status(
-    state: State<'_, Hub>,
+    state: State<'_, Arc<Hub>>,
     task_id: String,
 ) -> Result<WorktreeStatusDto, HubError> {
     let status = merge::worktree_status(&state, parse_task_id(&task_id)?)?;

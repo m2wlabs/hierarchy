@@ -19,6 +19,7 @@ pub mod ids;
 pub mod lease;
 pub mod locks;
 pub mod logging;
+pub mod mcp;
 pub mod plan;
 pub mod project;
 pub mod review;

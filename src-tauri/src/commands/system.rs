@@ -3,6 +3,7 @@
 use hierarchy_hub::Hub;
 use hierarchy_hub::error::HubError;
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 use tauri::State;
 use tauri_plugin_dialog::DialogExt;
 use ts_rs::TS;
@@ -38,7 +39,9 @@ pub struct IntegrityReportDto {
 /// Run `PRAGMA integrity_check`, `PRAGMA foreign_key_check` and the task
 /// consistency check.
 #[tauri::command]
-pub async fn db_integrity_check(state: State<'_, Hub>) -> Result<IntegrityReportDto, HubError> {
+pub async fn db_integrity_check(
+    state: State<'_, Arc<Hub>>,
+) -> Result<IntegrityReportDto, HubError> {
     let report = state.db().integrity_check()?;
     let inconsistent_tasks = state
         .db()
@@ -62,7 +65,7 @@ pub struct RecoveryReportDto {
 /// Run the Hub startup recovery pass on demand (expired leases, orphan
 /// worktrees, inconsistent tasks, pending merges). Never deletes data.
 #[tauri::command]
-pub async fn recovery_run(state: State<'_, Hub>) -> Result<RecoveryReportDto, HubError> {
+pub async fn recovery_run(state: State<'_, Arc<Hub>>) -> Result<RecoveryReportDto, HubError> {
     let report = hierarchy_hub::lease::recover(&state)?;
     Ok(RecoveryReportDto {
         expired_leases: report.expired_leases,

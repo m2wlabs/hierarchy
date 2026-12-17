@@ -4,11 +4,12 @@ use hierarchy_hub::Hub;
 use hierarchy_hub::error::HubError;
 use hierarchy_hub::settings::{self, Scope};
 use serde_json::Value;
+use std::sync::Arc;
 use tauri::State;
 
 #[tauri::command]
 pub async fn settings_get(
-    state: State<'_, Hub>,
+    state: State<'_, Arc<Hub>>,
     scope: String,
     scope_id: Option<String>,
     key: String,
@@ -18,7 +19,7 @@ pub async fn settings_get(
 
 #[tauri::command]
 pub async fn settings_set(
-    state: State<'_, Hub>,
+    state: State<'_, Arc<Hub>>,
     scope: String,
     scope_id: Option<String>,
     key: String,

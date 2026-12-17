@@ -6,6 +6,7 @@ use hierarchy_hub::error::HubError;
 use hierarchy_hub::ids::{ProjectId, WorkspaceId};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::sync::Arc;
 use tauri::State;
 use ts_rs::TS;
 
@@ -98,7 +99,7 @@ impl From<audit::VerifyReport> for VerifyReportDto {
 
 #[tauri::command]
 pub async fn audit_list(
-    state: State<'_, Hub>,
+    state: State<'_, Arc<Hub>>,
     filter: Option<AuditFilterDto>,
     limit: Option<u32>,
     offset: Option<u32>,
@@ -121,7 +122,7 @@ pub async fn audit_list(
 
 #[tauri::command]
 pub async fn audit_verify(
-    state: State<'_, Hub>,
+    state: State<'_, Arc<Hub>>,
     from_seq: Option<i64>,
     to_seq: Option<i64>,
 ) -> Result<VerifyReportDto, HubError> {

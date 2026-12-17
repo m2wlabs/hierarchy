@@ -6,6 +6,7 @@ use hierarchy_hub::error::HubError;
 use hierarchy_hub::ids::AgentId;
 use hierarchy_hub::tier::Tier;
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 use tauri::State;
 use ts_rs::TS;
 
@@ -50,7 +51,7 @@ pub struct IssuedTokenDto {
 /// Human-only: register an agent and issue its bearer token (shown once).
 #[tauri::command]
 pub async fn agent_token_issue(
-    state: State<'_, Hub>,
+    state: State<'_, Arc<Hub>>,
     name: String,
     provider: String,
     model: String,
@@ -79,7 +80,10 @@ pub async fn agent_token_issue(
 
 /// Human-only: revoke an agent token.
 #[tauri::command]
-pub async fn agent_token_revoke(state: State<'_, Hub>, id: String) -> Result<AgentDto, HubError> {
+pub async fn agent_token_revoke(
+    state: State<'_, Arc<Hub>>,
+    id: String,
+) -> Result<AgentDto, HubError> {
     let id: AgentId = id.parse().map_err(|_| HubError::InvalidInput {
         field: Some("id".into()),
         message: "not a valid agent id".into(),
@@ -89,7 +93,7 @@ pub async fn agent_token_revoke(state: State<'_, Hub>, id: String) -> Result<Age
 }
 
 #[tauri::command]
-pub async fn agent_list(state: State<'_, Hub>) -> Result<Vec<AgentDto>, HubError> {
+pub async fn agent_list(state: State<'_, Arc<Hub>>) -> Result<Vec<AgentDto>, HubError> {
     let list = agents::list(&state)?;
     Ok(list.into_iter().map(Into::into).collect())
 }

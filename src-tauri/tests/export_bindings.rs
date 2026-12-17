@@ -11,6 +11,7 @@ use hierarchy_lib::commands::cost::{
     BudgetAlertDto, BudgetDto, BudgetEnforcementErrorDto, BudgetInputDto, BudgetUsageDto,
     PriceRowDto, UsageInputDto, UsageOutcomeDto,
 };
+use hierarchy_lib::commands::mcp::McpStatusDto;
 use hierarchy_lib::commands::plan::{
     AdvanceReportDto, ImportedPlanDto, PhaseTreeDto, PlanTreeDto, PlanVersionDto, StageTreeDto,
 };
@@ -62,4 +63,5 @@ fn export_bindings() {
     UsageOutcomeDto::export_all(&cfg).unwrap();
     AgentDto::export_all(&cfg).unwrap();
     IssuedTokenDto::export_all(&cfg).unwrap();
+    McpStatusDto::export_all(&cfg).unwrap();
 }
