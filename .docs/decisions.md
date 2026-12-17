@@ -131,3 +131,33 @@ to the owner instead of being decided here.
   selector UI needs it.
 - Events are published on the in-process `EventBus` after commit; forwarding to
   the `hub://event` Tauri channel is wired in P1-7.
+
+## P1-7 Boot sequence & shell hardening
+
+- **Boot order** (`src-tauri/src/boot.rs`): logging -> `app_data_dir` ->
+  keychain -> encrypted DB + migrations -> audit chain tail (last 1,000 rows) ->
+  `Hub` -> manage state -> start event forwarder -> show window. The window is
+  configured `visible: false` and only shown after a successful boot; on
+  failure it stays hidden and a native error dialog is shown, then `setup`
+  returns the error.
+- **Logging**: the old `tauri-plugin-log` was removed; the Hub's `tracing`
+  pipeline (rolling file + console in debug) is the single logging path.
+  `LogGuard` is deliberately leaked because `WorkerGuard` is not `Sync` and
+  cannot be stored in Tauri state; it must live for the process lifetime.
+- **CSP** (documented per directive in `tauri.conf.json`):
+  - `default-src 'self'` - nothing loads from anywhere else by default.
+  - `script-src 'self'` - only bundled scripts (Tauri adds nonces/hashes).
+  - `style-src 'self' 'unsafe-inline'` - Next/Tailwind inject inline styles.
+  - `img-src 'self' data: blob:` / `font-src 'self' data:` - assets only.
+  - `connect-src 'self' ipc: http://ipc.localhost` - the Tauri IPC endpoint is
+    the only network destination.
+  - `object-src 'none'`, `base-uri 'self'`, `form-action 'self'`,
+    `frame-ancestors 'none'` - no plugins, base hijacking, form exfiltration or
+    framing.
+  - `devCsp` adds `http://localhost:3000` and `ws://localhost:3000` (Next dev
+    server + HMR) plus `'unsafe-eval'`/`'unsafe-inline'` for the dev toolchain.
+- **Capabilities**: `core:default` only. The folder picker is invoked from Rust,
+  so the frontend needs no `dialog` permission at all (and no fs/shell/sql/http
+  plugins are exposed).
+- **Single instance**: `tauri-plugin-single-instance` is registered first and
+  focuses the existing window, so two Hub processes never share a database.

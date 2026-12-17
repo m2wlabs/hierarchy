@@ -346,6 +346,23 @@ pub fn verify_chain(conn: &Connection, range: AuditRange) -> HubResult<VerifyRep
     })
 }
 
+/// Rows checked by [`verify_chain_tail`] at startup.
+pub const DEFAULT_TAIL_LEN: i64 = 1_000;
+
+/// Verify the last `limit` records. Used at boot; a full verify is on demand.
+pub fn verify_chain_tail(conn: &Connection, limit: i64) -> HubResult<VerifyReport> {
+    let max_seq: Option<i64> =
+        conn.query_row("SELECT max(seq) FROM audit_log", [], |row| row.get(0))?;
+    let from_seq = max_seq.map(|max| (max - limit + 1).max(1));
+    verify_chain(
+        conn,
+        AuditRange {
+            from_seq,
+            to_seq: None,
+        },
+    )
+}
+
 fn record_from_row(row: &Row<'_>) -> rusqlite::Result<AuditRecord> {
     let payload_json: String = row.get(10)?;
     Ok(AuditRecord {

@@ -299,3 +299,32 @@ fn actor_type_parses_only_known_values() {
     assert_eq!("policy".parse::<ActorType>().unwrap(), ActorType::Policy);
     assert!("root".parse::<ActorType>().is_err());
 }
+
+#[test]
+fn tail_verification_only_covers_the_last_n_records() {
+    let db = setup();
+    for i in 0..5 {
+        db.write(|tx| append(tx, entry(i, "task.transition")))
+            .unwrap();
+    }
+    db.write(|tx| {
+        tx.execute_batch(
+            "DROP TRIGGER audit_log_no_update;
+             UPDATE audit_log SET action = 'tampered' WHERE seq = 1;",
+        )?;
+        Ok(())
+    })
+    .unwrap();
+
+    // seq 1 is outside the last 3 rows, so the tail still verifies.
+    let report = db.read(|conn| verify_chain_tail(conn, 3)).unwrap();
+    assert!(report.ok);
+    assert_eq!(report.checked, 3);
+
+    // A full check catches it.
+    let report = db
+        .read(|conn| verify_chain(conn, AuditRange::default()))
+        .unwrap();
+    assert!(!report.ok);
+    assert_eq!(report.first_bad_seq, Some(1));
+}
