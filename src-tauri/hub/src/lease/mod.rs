@@ -7,6 +7,7 @@
 pub mod sweeper;
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use serde_json::json;
 
 use crate::error::{HubError, HubResult};
 use crate::ids::{AgentId, LeaseId, TaskId};
@@ -198,6 +199,24 @@ pub fn renew(
         )?;
         // Locks are tied to the active lease and must not expire before it.
         crate::locks::set_expiry_in_tx(tx, task, Some(lease.expires_at))?;
+        // Every mutation is audited in the same transaction (D10).
+        let project_id = crate::task::repo::project_of_task(tx, task)?.map(|(id, _)| id);
+        let mut entry = crate::audit::AuditEntry::new(
+            now,
+            actor.kind.audit_type(),
+            "task.lease_renewed",
+            "task",
+        )
+        .entity_id(task.to_string())
+        .payload(json!({
+            "fencingToken": lease.fencing_token,
+            "expiresAt": lease.expires_at,
+            "renewals": lease.renewals,
+        }));
+        if let Some(project_id) = project_id {
+            entry = entry.project(project_id);
+        }
+        crate::audit::append(tx, entry)?;
         Ok(lease)
     })?;
 

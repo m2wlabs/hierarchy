@@ -52,11 +52,24 @@ pub fn sweep(hub: &Hub, now: i64) -> HubResult<Vec<TaskId>> {
         // leases): close it once and quietly instead of warning every sweep.
         if !matches!(state.as_str(), "claimed" | "in_progress") {
             hub.db().write(|tx| {
-                tx.execute(
+                let changed = tx.execute(
                     "UPDATE leases SET released_at = ?2, release_reason = 'orphaned'
                      WHERE task_id = ?1 AND released_at IS NULL",
                     rusqlite::params![task_id.to_string(), now],
                 )?;
+                if changed > 0 {
+                    crate::audit::append(
+                        tx,
+                        crate::audit::AuditEntry::new(
+                            now,
+                            crate::audit::ActorType::System,
+                            "lease.orphaned",
+                            "task",
+                        )
+                        .entity_id(task_id.to_string())
+                        .payload(json!({ "state": state })),
+                    )?;
+                }
                 Ok(())
             })?;
             tracing::debug!(task = %task_id, state = %state, "closed orphaned lease");

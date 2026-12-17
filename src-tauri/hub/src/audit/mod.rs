@@ -520,4 +520,6 @@ fn looks_like_secret(text: &str) -> bool {
 }
 
 #[cfg(test)]
+mod coverage_tests;
+#[cfg(test)]
 mod tests;

@@ -257,7 +257,11 @@ to the owner instead of being decided here.
   (`lease.stale` for zombies), a caller with no token is holder-checked first
   (`lease.not_held` for foreign agents).
 - `renew` is not a state transition: it extends `expires_at` from now, is
-  capped by `agents.lease_max_renewals`, and is audited/evented separately.
+  capped by `agents.lease_max_renewals`, and is audited/evented separately
+  (`task.lease_renewed` audit row in the same transaction; review round B7).
+  Orphaned lease rows closed by the sweeper are audited as `lease.orphaned`.
+  `audit::coverage_tests` calls every public mutating service function and
+  asserts the audit count grows by at least one.
 - An expired lease is stale immediately (`expires_at <= now`), even before the
   sweeper reclaims it: `renew`, `start`, `post_evidence` and agent `release`
   all return `lease.stale` in that window (review round B2).

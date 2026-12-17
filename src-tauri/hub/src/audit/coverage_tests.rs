@@ -1,0 +1,510 @@
+//! Generic audit coverage: every public mutating service function must append
+//! at least one audit row in the same transaction (decision D10).
+
+use std::path::Path;
+use std::sync::Arc;
+
+use rusqlite::params;
+use serde_json::json;
+
+use crate::Hub;
+use crate::actor::Actor;
+use crate::agents::{self, NewAgent};
+use crate::audit::{self, AuditRange};
+use crate::clock::{Clock, FakeClock};
+use crate::cost::guard::{self, Budget, BudgetScope, OverLimitAction, UsageInput};
+use crate::cost::prices::{self, PriceRow};
+use crate::db::Db;
+use crate::escalation::{self, EscalationAction};
+use crate::evidence::EvidenceKind;
+use crate::evidence::store as evidence_store;
+use crate::ids::{EscalationId, StageId, TaskId};
+use crate::plan::{self, PlanDraft};
+use crate::project::{self, NewProject};
+use crate::review;
+use crate::security::{MemoryStore, Secret};
+use crate::settings::{self, Scope};
+use crate::state::{EventInput, TaskEvent};
+use crate::tier::Tier;
+use crate::workspace::{self, CreateWorkspace};
+
+fn git(dir: &Path, args: &[&str]) {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+fn init_repo(dir: &Path) {
+    git(dir, &["init", "-q", "-b", "main"]);
+    git(
+        dir,
+        &[
+            "-c",
+            "user.email=t@example.com",
+            "-c",
+            "user.name=Test",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "init",
+        ],
+    );
+}
+
+fn commit_file(worktree: &Path, name: &str, content: &str) {
+    std::fs::write(worktree.join(name), content).unwrap();
+    git(worktree, &["add", "."]);
+    git(
+        worktree,
+        &[
+            "-c",
+            "user.email=t@example.com",
+            "-c",
+            "user.name=Test",
+            "commit",
+            "-q",
+            "-m",
+            "work",
+        ],
+    );
+}
+
+fn audit_count(hub: &Hub) -> i64 {
+    hub.db()
+        .read(|conn| Ok(conn.query_row("SELECT count(*) FROM audit_log", [], |row| row.get(0))?))
+        .unwrap()
+}
+
+/// Run one mutating service call and assert it appended at least one audit row.
+fn audited<T>(hub: &Hub, label: &str, f: impl FnOnce() -> T) -> T {
+    let before = audit_count(hub);
+    let out = f();
+    let after = audit_count(hub);
+    assert!(
+        after > before,
+        "{label}: expected at least one audit row (before {before}, after {after})"
+    );
+    out
+}
+
+fn task_by_title(hub: &Hub, title: &str) -> TaskId {
+    hub.db()
+        .read(|conn| {
+            let raw: String =
+                conn.query_row("SELECT id FROM tasks WHERE title = ?1", [title], |row| {
+                    row.get(0)
+                })?;
+            Ok(raw.parse::<TaskId>().unwrap())
+        })
+        .unwrap()
+}
+
+fn inspected(hub: &Hub, task: TaskId) -> Vec<(crate::ids::EvidenceId, String)> {
+    hub.db()
+        .read(|conn| evidence_store::latest_for_task(conn, task))
+        .unwrap()
+        .into_iter()
+        .map(|record| (record.id, record.checksum_sha256))
+        .collect()
+}
+
+fn with_token(token: i64) -> EventInput {
+    EventInput {
+        fencing_token: Some(token),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn every_mutating_service_function_writes_an_audit_row() {
+    let data = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    init_repo(repo.path());
+    let db = Db::open_in_memory(&Secret::new([21u8; 32])).unwrap();
+    db.migrate(0).unwrap();
+    let clock = Arc::new(FakeClock::new(10_000));
+    let hub = Hub::new(
+        db,
+        clock.clone(),
+        Box::new(MemoryStore::new()),
+        data.path().to_path_buf(),
+    );
+    let human = Actor::human();
+
+    // Workspace and settings.
+    let ws = audited(&hub, "workspace::create", || {
+        workspace::create(
+            &hub,
+            CreateWorkspace {
+                name: "ws".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    });
+    audited(&hub, "workspace::rename", || {
+        workspace::rename(&hub, ws.id, "ws2").unwrap()
+    });
+    audited(&hub, "workspace::open", || {
+        workspace::open(&hub, ws.id).unwrap()
+    });
+    audited(&hub, "workspace::archive", || {
+        workspace::archive(&hub, ws.id).unwrap()
+    });
+    audited(&hub, "workspace::unarchive", || {
+        workspace::unarchive(&hub, ws.id).unwrap()
+    });
+    audited(&hub, "settings::set", || {
+        settings::set(&hub, Scope::Computer, None, "test.key", json!(1)).unwrap()
+    });
+
+    // Project, plan import and lock.
+    let project = audited(&hub, "project::create", || {
+        project::create(
+            &hub,
+            NewProject {
+                workspace_id: ws.id,
+                name: "Proj".into(),
+                repo_path: repo.path().to_string_lossy().into_owned(),
+                base_branch: None,
+            },
+        )
+        .unwrap()
+    });
+    let draft: PlanDraft =
+        serde_json::from_str(include_str!("../../fixtures/plan-v1.json")).unwrap();
+    let imported = audited(&hub, "plan::import", || {
+        plan::import(&hub, project.id, draft).unwrap()
+    });
+    audited(&hub, "plan::lock", || {
+        plan::lock(&hub, imported.plan_version_id, "owner").unwrap()
+    });
+
+    // Agents.
+    let worker_token = audited(&hub, "agents::issue_token (worker)", || {
+        agents::issue_token(
+            &hub,
+            NewAgent {
+                name: "worker".into(),
+                provider: "test".into(),
+                model: "test".into(),
+                tier: Tier::Worker,
+                declared_capabilities: vec![],
+            },
+        )
+        .unwrap()
+    });
+    let worker = Actor::agent(worker_token.agent.id.to_string(), Tier::Worker);
+    let reviewer = audited(&hub, "agents::issue_token (reviewer)", || {
+        agents::issue_token(
+            &hub,
+            NewAgent {
+                name: "reviewer".into(),
+                provider: "test".into(),
+                model: "test".into(),
+                tier: Tier::Reviewer,
+                declared_capabilities: vec![],
+            },
+        )
+        .unwrap()
+    });
+    let reviewer = Actor::agent(reviewer.agent.id.to_string(), Tier::Reviewer);
+    let specialist = audited(&hub, "agents::issue_token (specialist)", || {
+        agents::issue_token(
+            &hub,
+            NewAgent {
+                name: "specialist".into(),
+                provider: "test".into(),
+                model: "test".into(),
+                tier: Tier::Specialist,
+                declared_capabilities: vec!["git".into(), "laravel".into()],
+            },
+        )
+        .unwrap()
+    });
+    let specialist_actor = Actor::agent(specialist.agent.id.to_string(), Tier::Specialist);
+
+    // Task lifecycle: claim, start (worktree), renew, evidence, review, merge.
+    let repo_init = task_by_title(&hub, "Initialise repository");
+    let grant = audited(&hub, "apply_event(claim)", || {
+        hub.apply_event(repo_init, TaskEvent::Claim, &worker, EventInput::default())
+            .unwrap()
+            .lease
+            .unwrap()
+    });
+    audited(&hub, "apply_event(start)", || {
+        hub.apply_event(
+            repo_init,
+            TaskEvent::Start,
+            &worker,
+            with_token(grant.fencing_token),
+        )
+        .unwrap()
+    });
+    audited(&hub, "lease::renew", || {
+        crate::lease::renew(&hub, repo_init, grant.fencing_token, &worker).unwrap()
+    });
+    let worktree = hub
+        .db()
+        .read(|conn| crate::task::repo::get(conn, repo_init))
+        .unwrap()
+        .unwrap()
+        .worktree_path
+        .unwrap();
+    commit_file(Path::new(&worktree), "README.md", "hello");
+    audited(&hub, "evidence::post_evidence", || {
+        evidence_store::post_evidence(
+            &hub,
+            repo_init,
+            &worker,
+            grant.fencing_token,
+            EvidenceKind::CommandResult,
+            json!({ "output": "ok" }),
+        )
+        .unwrap()
+    });
+    let inspected_repo_init = inspected(&hub, repo_init);
+    audited(&hub, "review::post_review (approve + merge)", || {
+        review::post_review(
+            &hub,
+            repo_init,
+            &reviewer,
+            true,
+            Some("looks good"),
+            inspected_repo_init,
+        )
+        .unwrap()
+    });
+
+    // Second task: hold/resume, reject loop, approve, merge.
+    let ci = task_by_title(&hub, "Add CI pipeline");
+    let grant = hub
+        .apply_event(ci, TaskEvent::Claim, &worker, EventInput::default())
+        .unwrap()
+        .lease
+        .unwrap();
+    hub.apply_event(
+        ci,
+        TaskEvent::Start,
+        &worker,
+        with_token(grant.fencing_token),
+    )
+    .unwrap();
+    audited(&hub, "apply_event(hold)", || {
+        hub.apply_event(ci, TaskEvent::Hold, &human, EventInput::default())
+            .unwrap()
+    });
+    audited(&hub, "apply_event(resume)", || {
+        hub.apply_event(ci, TaskEvent::Resume, &human, EventInput::default())
+            .unwrap()
+    });
+    let grant = hub
+        .apply_event(ci, TaskEvent::Claim, &worker, EventInput::default())
+        .unwrap()
+        .lease
+        .unwrap();
+    hub.apply_event(
+        ci,
+        TaskEvent::Start,
+        &worker,
+        with_token(grant.fencing_token),
+    )
+    .unwrap();
+    evidence_store::post_evidence(
+        &hub,
+        ci,
+        &worker,
+        grant.fencing_token,
+        EvidenceKind::TestOutput,
+        json!({ "output": "1 passed" }),
+    )
+    .unwrap();
+    audited(&hub, "review::post_review (reject)", || {
+        review::post_review(
+            &hub,
+            ci,
+            &reviewer,
+            false,
+            Some("fix it"),
+            inspected(&hub, ci),
+        )
+        .unwrap()
+    });
+    let fresh = hub
+        .db()
+        .read(|conn| crate::lease::active_for_task(conn, ci))
+        .unwrap()
+        .expect("reject grants a fresh lease");
+    evidence_store::post_evidence(
+        &hub,
+        ci,
+        &worker,
+        fresh.fencing_token,
+        EvidenceKind::TestOutput,
+        json!({ "output": "2 passed" }),
+    )
+    .unwrap();
+    audited(&hub, "review::post_review (approve + merge)", || {
+        review::post_review(&hub, ci, &reviewer, true, Some("ok"), inspected(&hub, ci)).unwrap()
+    });
+
+    // Stage 2 needs a human signoff.
+    let stage_two: StageId = hub
+        .db()
+        .read(|conn| {
+            let raw: String = conn.query_row(
+                "SELECT id FROM stages WHERE plan_version_id = ?1 AND ordinal = 1",
+                [imported.plan_version_id.to_string()],
+                |row| row.get(0),
+            )?;
+            Ok(raw.parse::<StageId>().unwrap())
+        })
+        .unwrap();
+    audited(&hub, "state::sign_off_stage", || {
+        crate::state::sign_off_stage(&hub, stage_two, "owner").unwrap()
+    });
+
+    // Lease expiry, escalation resolve.
+    let api = task_by_title(&hub, "Build API");
+    let grant = hub
+        .apply_event(
+            api,
+            TaskEvent::Claim,
+            &specialist_actor,
+            EventInput::default(),
+        )
+        .unwrap()
+        .lease
+        .unwrap();
+    hub.apply_event(
+        api,
+        TaskEvent::Start,
+        &specialist_actor,
+        with_token(grant.fencing_token),
+    )
+    .unwrap();
+    clock.advance(31 * 60_000);
+    audited(&hub, "lease::sweep (lease expiry)", || {
+        crate::lease::sweep(&hub, clock.now_ms()).unwrap()
+    });
+    let grant = hub
+        .apply_event(
+            api,
+            TaskEvent::Claim,
+            &specialist_actor,
+            EventInput::default(),
+        )
+        .unwrap()
+        .lease
+        .unwrap();
+    hub.apply_event(
+        api,
+        TaskEvent::Start,
+        &specialist_actor,
+        with_token(grant.fencing_token),
+    )
+    .unwrap();
+    hub.apply_event(api, TaskEvent::Hold, &human, EventInput::default())
+        .unwrap();
+    let escalation_id = EscalationId::new();
+    hub.db()
+        .write(|tx| {
+            tx.execute(
+                "INSERT INTO escalations (id, task_id, level, status, created_at)
+                 VALUES (?1, ?2, 'leader', 'open', 0)",
+                params![escalation_id.to_string(), api.to_string()],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    audited(&hub, "escalation::resolve", || {
+        escalation::resolve(
+            &hub,
+            escalation_id,
+            EscalationAction::CancelHold,
+            Some("released"),
+            &human,
+        )
+        .unwrap()
+    });
+
+    // Cost: price table, budgets, usage, enforcement, project resume.
+    audited(&hub, "prices::price_table_set", || {
+        prices::price_table_set(
+            &hub,
+            PriceRow {
+                provider: "custom".into(),
+                model: "local".into(),
+                input_micro_usd_per_mtok: 1,
+                output_micro_usd_per_mtok: 2,
+                cached_input_micro_usd_per_mtok: None,
+                effective_from: 0,
+            },
+        )
+        .unwrap()
+    });
+    let budget = audited(&hub, "guard::budget_set", || {
+        guard::budget_set(
+            &hub,
+            Budget {
+                id: crate::ids::BudgetId::new().to_string(),
+                scope: BudgetScope::Project,
+                scope_id: project.id.to_string(),
+                token_limit: None,
+                cost_limit_micro_usd: Some(100),
+                warn_threshold_pct: 80,
+                over_limit_action: OverLimitAction::PauseProject,
+            },
+        )
+        .unwrap()
+    });
+    let usage = |cost: i64| UsageInput {
+        project_id: project.id,
+        task_id: Some(api),
+        stage_id: Some(stage_two),
+        agent_id: None,
+        provider: "test".into(),
+        model: "test-model".into(),
+        input_tokens: 0,
+        output_tokens: 0,
+        cached_tokens: 0,
+        cost_micro_usd: Some(cost),
+        source: "test".into(),
+    };
+    audited(&hub, "guard::record_usage", || {
+        guard::record_usage(&hub, usage(0)).unwrap()
+    });
+    let outcome = audited(&hub, "guard::report_usage (breach + project pause)", || {
+        guard::report_usage(&hub, usage(100)).unwrap()
+    });
+    assert!(outcome.enforcement_errors.is_empty(), "{outcome:?}");
+    assert_eq!(outcome.breaches.len(), 1);
+    assert_eq!(outcome.breaches[0].budget_id, budget.id);
+    audited(&hub, "guard::project_resume", || {
+        guard::project_resume(&hub, project.id, &human).unwrap()
+    });
+
+    // Token revocation.
+    audited(&hub, "agents::revoke_token", || {
+        agents::revoke_token(&hub, specialist.agent.id).unwrap()
+    });
+
+    // The chain still verifies after every mutation above.
+    let report = hub
+        .db()
+        .read(|conn| audit::verify_chain(conn, AuditRange::default()))
+        .unwrap();
+    assert!(
+        report.ok,
+        "audit chain broken at {:?}",
+        report.first_bad_seq
+    );
+}

@@ -609,6 +609,17 @@ fn renewal_is_bounded_and_fenced() {
     clock.advance(1_000);
     let second = crate::lease::renew(&hub, task, token, &worker_actor).unwrap();
     assert_eq!(second.renewals, 2);
+    let renew_audits: i64 = hub
+        .db()
+        .read(|conn| {
+            Ok(conn.query_row(
+                "SELECT count(*) FROM audit_log WHERE action = 'task.lease_renewed'",
+                [],
+                |row| row.get(0),
+            )?)
+        })
+        .unwrap();
+    assert_eq!(renew_audits, 2, "every renewal appends an audit row");
 
     let err = crate::lease::renew(&hub, task, token, &worker_actor).unwrap_err();
     assert_eq!(err.code(), crate::error::codes::LEASE_RENEWAL_LIMIT);
