@@ -106,7 +106,11 @@ impl Hub {
                 .read(|conn| repo::open_attempt_of(conn, task_id))?
                 .map(|(_, number)| number)
                 .unwrap_or(0);
-            pause_diagnostics = Some(lease::capture_diagnostics(&task, attempt_no));
+            pause_diagnostics = Some(lease::capture_diagnostics(
+                &task,
+                attempt_no,
+                self.data_dir(),
+            ));
         }
 
         let result = self.db().write(|tx| {

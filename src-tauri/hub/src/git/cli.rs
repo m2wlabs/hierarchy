@@ -105,6 +105,41 @@ fn read_all(mut pipe: impl Read) -> Vec<u8> {
     buffer
 }
 
+/// An empty directory used as `core.hooksPath` for Hub-authored commits and
+/// merges, so repository hooks can never run for them.
+pub fn hooks_bypass_dir(data_dir: &Path) -> HubResult<PathBuf> {
+    let dir = data_dir.join("no-hooks");
+    std::fs::create_dir_all(&dir)
+        .map_err(|err| HubError::internal(format!("cannot create hooks bypass dir: {err}")))?;
+    Ok(dir)
+}
+
+/// Config overrides for commits and merges authored by the Hub: a fixed
+/// identity, no GPG signing, no signature verification and no hooks. The
+/// user's git config is never modified; these apply to one command only.
+pub fn hub_authored_args(hooks_dir: &Path) -> Vec<String> {
+    vec![
+        "-c".into(),
+        "user.name=Hierarchy".into(),
+        "-c".into(),
+        "user.email=hub@hierarchy.local".into(),
+        "-c".into(),
+        "commit.gpgsign=false".into(),
+        "-c".into(),
+        "merge.verifySignatures=false".into(),
+        "-c".into(),
+        format!("core.hooksPath={}", hooks_dir.display()),
+    ]
+}
+
+/// Run a Hub-authored git command (commit, merge) with the overrides above.
+pub fn run_hub_authored(repo: &Path, hooks_dir: &Path, args: &[&str]) -> HubResult<GitOutput> {
+    let prefix = hub_authored_args(hooks_dir);
+    let mut full: Vec<&str> = prefix.iter().map(String::as_str).collect();
+    full.extend_from_slice(args);
+    run(repo, &full)
+}
+
 /// Run git and turn a non-zero exit into [`HubError::GitFailed`].
 pub fn run_checked(repo: &Path, args: &[&str]) -> HubResult<GitOutput> {
     let output = run(repo, args)?;

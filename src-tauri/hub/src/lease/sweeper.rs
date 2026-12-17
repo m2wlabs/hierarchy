@@ -71,7 +71,7 @@ pub fn sweep(hub: &Hub, now: i64) -> HubResult<Vec<TaskId>> {
             .map(|(_, number)| number)
             .unwrap_or(0);
         // Git work can be slow: capture it outside the DB transaction.
-        let (head_commit, diagnostic_json) = capture_diagnostics(&task, attempt_no);
+        let (head_commit, diagnostic_json) = capture_diagnostics(&task, attempt_no, hub.data_dir());
 
         let outcome = hub.apply_event(
             task_id,
@@ -113,9 +113,15 @@ pub fn sweep(hub: &Hub, now: i64) -> HubResult<Vec<TaskId>> {
 /// Preserve partial work before a lease expires.
 ///
 /// If the task has a worktree, uncommitted changes are committed as a WIP
-/// commit on the task branch and the diff stat is recorded. Returns
-/// `(head_commit, diagnostic_json)`.
-pub fn capture_diagnostics(task: &Task, attempt_no: i64) -> (Option<String>, Option<String>) {
+/// commit on the task branch and the diff stat is recorded. The WIP commit is
+/// Hub-authored, so it ignores the user's signing and hook configuration. A
+/// failed add/commit is recorded in `diagnostic_json` (`wipCommitError`), never
+/// silently dropped. Returns `(head_commit, diagnostic_json)`.
+pub fn capture_diagnostics(
+    task: &Task,
+    attempt_no: i64,
+    data_dir: &Path,
+) -> (Option<String>, Option<String>) {
     let mut diagnostic = json!({
         "attemptNo": attempt_no,
         "worktreePath": task.worktree_path,
@@ -131,25 +137,65 @@ pub fn capture_diagnostics(task: &Task, attempt_no: i64) -> (Option<String>, Opt
         return (None, Some(diagnostic.to_string()));
     }
 
-    let _ = git::run(path, &["add", "-A"]);
-    let dirty = git::run(path, &["status", "--porcelain"])
-        .map(|output| !output.stdout.is_empty())
-        .unwrap_or(false);
-    if dirty {
-        let message = format!("WIP: lease expired (attempt {attempt_no})");
-        let _ = git::run(
-            path,
-            &[
-                "-c",
-                "user.name=Hierarchy",
-                "-c",
-                "user.email=hub@hierarchy.local",
-                "commit",
-                "-q",
-                "-m",
-                &message,
-            ],
-        );
+    let mut wip_error: Option<String> = None;
+    match git::hooks_bypass_dir(data_dir) {
+        Err(err) => wip_error = Some(err.to_string()),
+        Ok(hooks_dir) => {
+            let staged = git::run(path, &["add", "-A"]);
+            let dirty = match &staged {
+                Ok(output) if output.success() => {
+                    match git::run(path, &["status", "--porcelain"]) {
+                        Ok(status) if status.success() => Ok(!status.stdout.is_empty()),
+                        Ok(status) => Err(format!(
+                            "git status failed: {}",
+                            if status.stderr.is_empty() {
+                                "unknown error".to_string()
+                            } else {
+                                status.stderr.clone()
+                            }
+                        )),
+                        Err(err) => Err(err.to_string()),
+                    }
+                }
+                Ok(output) => Err(format!(
+                    "git add failed: {}",
+                    if output.stderr.is_empty() {
+                        "unknown error".to_string()
+                    } else {
+                        output.stderr.clone()
+                    }
+                )),
+                Err(err) => Err(err.to_string()),
+            };
+            match dirty {
+                Err(err) => wip_error = Some(err),
+                Ok(true) => {
+                    let message = format!("WIP: lease expired (attempt {attempt_no})");
+                    match git::run_hub_authored(
+                        path,
+                        &hooks_dir,
+                        &["commit", "-q", "--no-verify", "-m", &message],
+                    ) {
+                        Ok(output) if output.success() => {}
+                        Ok(output) => {
+                            wip_error = Some(format!(
+                                "git commit failed: {}",
+                                if output.stderr.is_empty() {
+                                    "unknown error".to_string()
+                                } else {
+                                    output.stderr
+                                }
+                            ));
+                        }
+                        Err(err) => wip_error = Some(err.to_string()),
+                    }
+                }
+                Ok(false) => {}
+            }
+        }
+    }
+    if let Some(err) = wip_error {
+        diagnostic["wipCommitError"] = json!(err);
     }
 
     let head = git::run(path, &["rev-parse", "HEAD"])

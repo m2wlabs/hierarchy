@@ -306,9 +306,13 @@ to the owner instead of being decided here.
   checks sit behind `trait MergeCheck`; Phase 2 ships `IntegrationClean` (the
   integration worktree must have no uncommitted changes). Phase 3 can add test
   runs and hooks without touching the merge code.
-- Hub-authored merge commits use `-c user.name=Hierarchy
-  -c user.email=hub@hierarchy.local`. The user's git config is never read for
-  identity and never modified.
+- Hub-authored merge commits and WIP commits use a fixed identity and run
+  with `-c commit.gpgsign=false -c merge.verifySignatures=false
+  -c core.hooksPath=<data_dir>/no-hooks` plus `--no-verify`, so the user's
+  signing setup and repository hooks can never block or break them. The user's
+  git config is never modified. A failed WIP `add`/`commit` is recorded in the
+  attempt's `diagnostic_json` as `wipCommitError` instead of being ignored
+  (review round B5).
 - Success: `merge_ok` transition records the merge commit and
   `merge_status='merged'`, emits `task.merged` with `changedFiles` from
   `git diff --name-status <before>..<after>`, then removes the task worktree

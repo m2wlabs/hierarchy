@@ -116,6 +116,7 @@ pub fn merge_task(hub: &Hub, task_id: TaskId) -> HubResult<MergeOutcome> {
         tracing::debug!(check = check.name(), task = %task_id, "merge pre-check passed");
     }
 
+    let hooks_dir = git::hooks_bypass_dir(hub.data_dir())?;
     worktree::with_repo_lock(&repo, || {
         let before = git::run_checked(&integration_worktree, &["rev-parse", "HEAD"])?.stdout;
 
@@ -161,19 +162,12 @@ pub fn merge_task(hub: &Hub, task_id: TaskId) -> HubResult<MergeOutcome> {
             });
         }
 
-        // Hub-authored merge commits need an identity; never touch user config.
-        let merge = git::run(
+        // Hub-authored merge commits use a fixed identity and ignore the
+        // user's signing and hook configuration; never touch user config.
+        let merge = git::run_hub_authored(
             &integration_worktree,
-            &[
-                "-c",
-                "user.name=Hierarchy",
-                "-c",
-                "user.email=hub@hierarchy.local",
-                "merge",
-                "--no-ff",
-                "--no-edit",
-                &branch,
-            ],
+            &hooks_dir,
+            &["merge", "--no-ff", "--no-edit", "--no-verify", &branch],
         )?;
 
         if merge.success() {

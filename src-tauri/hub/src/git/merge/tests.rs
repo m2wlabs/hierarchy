@@ -5,7 +5,7 @@ use rusqlite::params;
 
 use super::*;
 use crate::actor::Actor;
-use crate::clock::FakeClock;
+use crate::clock::{Clock, FakeClock};
 use crate::db::Db;
 use crate::evidence::EvidenceKind;
 use crate::ids::{AgentId, PlanVersionId, ProjectId, TaskId};
@@ -60,19 +60,22 @@ fn init_repo(dir: &Path) {
     );
 }
 
-fn test_hub(data_dir: &Path) -> Hub {
+fn test_hub(data_dir: &Path) -> (Hub, Arc<FakeClock>) {
     let db = Db::open_in_memory(&Secret::new([9u8; 32])).unwrap();
     db.migrate(0).unwrap();
-    Hub::new(
+    let clock = Arc::new(FakeClock::new(1_000));
+    let hub = Hub::new(
         db,
-        Arc::new(FakeClock::new(1_000)),
+        clock.clone(),
         Box::new(MemoryStore::new()),
         data_dir.to_path_buf(),
-    )
+    );
+    (hub, clock)
 }
 
 struct Fixture {
     hub: Hub,
+    clock: Arc<FakeClock>,
     _data: tempfile::TempDir,
     repo: tempfile::TempDir,
     project: ProjectId,
@@ -83,7 +86,7 @@ fn setup(plan: PlanDraft) -> Fixture {
     let data = tempfile::tempdir().unwrap();
     let repo = tempfile::tempdir().unwrap();
     init_repo(repo.path());
-    let hub = test_hub(data.path());
+    let (hub, clock) = test_hub(data.path());
 
     let workspace = workspace::create(
         &hub,
@@ -108,6 +111,7 @@ fn setup(plan: PlanDraft) -> Fixture {
 
     Fixture {
         hub,
+        clock,
         _data: data,
         repo,
         project: project.id,
@@ -599,4 +603,126 @@ fn crash_between_merge_and_transition_is_idempotent() {
     assert_eq!(git_stdout(&integration_wt, &["rev-parse", "HEAD"]), head_b);
     let err = merge_retry(&fx.hub, a, &Actor::human()).unwrap_err();
     assert_eq!(err.code(), crate::error::codes::MERGE_FAILED);
+}
+
+fn write_failing_hooks(dir: &Path) {
+    std::fs::create_dir_all(dir).unwrap();
+    for name in [
+        "pre-commit",
+        "commit-msg",
+        "pre-merge-commit",
+        "post-commit",
+    ] {
+        std::fs::write(
+            dir.join(name),
+            "#!/bin/sh\necho blocked by hook >&2\nexit 1\n",
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn hub_commits_and_merges_ignore_user_signing_and_hooks() {
+    let fx = setup(two_task_plan());
+    let worker = register_agent(&fx.hub, Tier::Worker);
+    let reviewer = register_agent(&fx.hub, Tier::Reviewer);
+    let a = task_by_title(&fx.hub, "Task a");
+    let b = task_by_title(&fx.hub, "Task b");
+    drive_to_approved(&fx.hub, a, &worker, &reviewer, "a.txt", "a");
+
+    // The user's repo config: signing on, signature verification on, and
+    // hooks that reject every commit and merge.
+    let hooks = tempfile::tempdir().unwrap();
+    write_failing_hooks(hooks.path());
+    run_git(fx.repo.path(), &["config", "commit.gpgsign", "true"]);
+    run_git(
+        fx.repo.path(),
+        &["config", "merge.verifySignatures", "true"],
+    );
+    run_git(
+        fx.repo.path(),
+        &["config", "core.hooksPath", hooks.path().to_str().unwrap()],
+    );
+
+    // The merge still succeeds.
+    let outcome = merge_approved_task(&fx.hub, a).unwrap();
+    assert!(outcome.merged, "{outcome:?}");
+
+    // A WIP commit on lease expiry also succeeds.
+    let token = apply(&fx.hub, b, TaskEvent::Claim, &worker, EventInput::default())
+        .unwrap()
+        .lease
+        .unwrap()
+        .fencing_token;
+    apply(&fx.hub, b, TaskEvent::Start, &worker, with_token(token)).unwrap();
+    let worktree = std::path::PathBuf::from(task_row(&fx.hub, b).worktree_path.unwrap());
+    std::fs::write(worktree.join("wip.txt"), "partial work").unwrap();
+    fx.clock.advance(31 * 60_000);
+    let expired = crate::lease::sweep(&fx.hub, fx.clock.now_ms()).unwrap();
+    assert_eq!(expired, vec![b]);
+    let diagnostic: String = fx
+        .hub
+        .db()
+        .read(|conn| {
+            Ok(conn.query_row(
+                "SELECT diagnostic_json FROM task_attempts WHERE task_id = ?1 ORDER BY attempt_no DESC LIMIT 1",
+                [b.to_string()],
+                |row| row.get(0),
+            )?)
+        })
+        .unwrap();
+    assert!(
+        !diagnostic.contains("wipCommitError"),
+        "diagnostic: {diagnostic}"
+    );
+    assert_eq!(
+        git_stdout(&worktree, &["log", "-1", "--format=%s"]),
+        "WIP: lease expired (attempt 1)"
+    );
+    assert_eq!(git_stdout(&worktree, &["status", "--porcelain"]), "");
+}
+
+#[test]
+fn wip_commit_failure_is_recorded_in_diagnostics() {
+    let fx = setup(two_task_plan());
+    let worker = register_agent(&fx.hub, Tier::Worker);
+    let b = task_by_title(&fx.hub, "Task b");
+    let token = apply(&fx.hub, b, TaskEvent::Claim, &worker, EventInput::default())
+        .unwrap()
+        .lease
+        .unwrap()
+        .fencing_token;
+    apply(&fx.hub, b, TaskEvent::Start, &worker, with_token(token)).unwrap();
+    let worktree = std::path::PathBuf::from(task_row(&fx.hub, b).worktree_path.unwrap());
+    std::fs::write(worktree.join("wip.txt"), "partial work").unwrap();
+    let head_before = git_stdout(&worktree, &["rev-parse", "HEAD"]);
+
+    // Block the index so `git add` / `git commit` fail.
+    let git_dir =
+        std::path::PathBuf::from(git_stdout(&worktree, &["rev-parse", "--absolute-git-dir"]));
+    std::fs::write(git_dir.join("index.lock"), "").unwrap();
+
+    fx.clock.advance(31 * 60_000);
+    let expired = crate::lease::sweep(&fx.hub, fx.clock.now_ms()).unwrap();
+    assert_eq!(expired, vec![b]);
+    let (head_commit, diagnostic): (Option<String>, String) = fx
+        .hub
+        .db()
+        .read(|conn| {
+            Ok(conn.query_row(
+                "SELECT head_commit, diagnostic_json FROM task_attempts
+                 WHERE task_id = ?1 ORDER BY attempt_no DESC LIMIT 1",
+                [b.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?)
+        })
+        .unwrap();
+    assert!(
+        diagnostic.contains("wipCommitError"),
+        "diagnostic: {diagnostic}"
+    );
+    assert_eq!(head_commit.as_deref(), Some(head_before.as_str()));
+    assert_eq!(git_stdout(&worktree, &["rev-parse", "HEAD"]), head_before);
+    // The uncommitted work is still in the worktree.
+    assert!(worktree.join("wip.txt").exists());
 }

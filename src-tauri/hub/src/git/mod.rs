@@ -6,6 +6,6 @@ pub mod merge;
 pub mod worktree;
 
 pub use cli::{
-    MIN_GIT_VERSION, current_branch, ensure_supported_version, git_version, rev_exists, run,
-    run_checked, toplevel,
+    MIN_GIT_VERSION, current_branch, ensure_supported_version, git_version, hooks_bypass_dir,
+    hub_authored_args, rev_exists, run, run_checked, run_hub_authored, toplevel,
 };
