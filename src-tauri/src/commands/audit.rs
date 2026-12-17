@@ -109,15 +109,18 @@ pub async fn audit_list(
         limit: limit.unwrap_or(100),
         offset: offset.unwrap_or(0),
     };
-    let (records, total) = state.db().read(|conn| {
-        let records = audit::list(conn, &filter, page)?;
-        let total = audit::count(conn, &filter)?;
-        Ok((records, total))
-    })?;
-    Ok(AuditPageDto {
-        records: records.into_iter().map(Into::into).collect(),
-        total,
+    super::hub_blocking(&state, move |hub| {
+        let (records, total) = hub.db().read(|conn| {
+            let records = audit::list(conn, &filter, page)?;
+            let total = audit::count(conn, &filter)?;
+            Ok((records, total))
+        })?;
+        Ok(AuditPageDto {
+            records: records.into_iter().map(Into::into).collect(),
+            total,
+        })
     })
+    .await
 }
 
 #[tauri::command]
@@ -127,8 +130,11 @@ pub async fn audit_verify(
     to_seq: Option<i64>,
 ) -> Result<VerifyReportDto, HubError> {
     let range = AuditRange { from_seq, to_seq };
-    let report = state.db().read(|conn| audit::verify_chain(conn, range))?;
-    Ok(report.into())
+    super::hub_blocking(&state, move |hub| {
+        let report = hub.db().read(|conn| audit::verify_chain(conn, range))?;
+        Ok(report.into())
+    })
+    .await
 }
 
 fn parse_workspace_id(raw: String) -> Result<WorkspaceId, HubError> {

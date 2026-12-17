@@ -256,41 +256,45 @@ pub async fn task_list(
     plan_id: Option<String>,
     project_id: Option<String>,
 ) -> Result<Vec<TaskDto>, HubError> {
-    let tasks = match (plan_id, project_id) {
-        (Some(plan), _) => {
-            let plan: PlanVersionId = plan.parse().map_err(|_| HubError::InvalidInput {
-                field: Some("planId".into()),
-                message: "not a valid plan version id".into(),
-            })?;
-            state.db().read(|conn| repo::list_by_plan(conn, plan))?
-        }
-        (None, Some(project)) => {
-            let project: hierarchy_hub::ids::ProjectId =
-                project.parse().map_err(|_| HubError::InvalidInput {
-                    field: Some("projectId".into()),
-                    message: "not a valid project id".into(),
+    super::hub_blocking(&state, move |hub| {
+        let tasks = match (plan_id, project_id) {
+            (Some(plan), _) => {
+                let plan: PlanVersionId = plan.parse().map_err(|_| HubError::InvalidInput {
+                    field: Some("planId".into()),
+                    message: "not a valid plan version id".into(),
                 })?;
-            state
-                .db()
-                .read(|conn| repo::list_by_project(conn, project))?
-        }
-        (None, None) => {
-            return Err(HubError::InvalidInput {
-                field: Some("planId".into()),
-                message: "planId or projectId is required".into(),
-            });
-        }
-    };
-    Ok(tasks.into_iter().map(Into::into).collect())
+                hub.db().read(|conn| repo::list_by_plan(conn, plan))?
+            }
+            (None, Some(project)) => {
+                let project: hierarchy_hub::ids::ProjectId =
+                    project.parse().map_err(|_| HubError::InvalidInput {
+                        field: Some("projectId".into()),
+                        message: "not a valid project id".into(),
+                    })?;
+                hub.db().read(|conn| repo::list_by_project(conn, project))?
+            }
+            (None, None) => {
+                return Err(HubError::InvalidInput {
+                    field: Some("planId".into()),
+                    message: "planId or projectId is required".into(),
+                });
+            }
+        };
+        Ok(tasks.into_iter().map(Into::into).collect())
+    })
+    .await
 }
 
 #[tauri::command]
 pub async fn task_get(state: State<'_, Arc<Hub>>, id: String) -> Result<TaskDto, HubError> {
-    let task = state
-        .db()
-        .read(|conn| repo::get(conn, parse_task_id(&id)?))?
-        .ok_or(HubError::TaskNotFound { id })?;
-    Ok(task.into())
+    super::hub_blocking(&state, move |hub| {
+        let task = hub
+            .db()
+            .read(|conn| repo::get(conn, parse_task_id(&id)?))?
+            .ok_or(HubError::TaskNotFound { id })?;
+        Ok(task.into())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -298,10 +302,13 @@ pub async fn task_history(
     state: State<'_, Arc<Hub>>,
     task_id: String,
 ) -> Result<Vec<TransitionDto>, HubError> {
-    let rows = state
-        .db()
-        .read(|conn| repo::transitions(conn, parse_task_id(&task_id)?))?;
-    Ok(rows.into_iter().map(Into::into).collect())
+    super::hub_blocking(&state, move |hub| {
+        let rows = hub
+            .db()
+            .read(|conn| repo::transitions(conn, parse_task_id(&task_id)?))?;
+        Ok(rows.into_iter().map(Into::into).collect())
+    })
+    .await
 }
 
 /// Human-only: release the lease and locks of a task and return it to pending.
@@ -310,28 +317,34 @@ pub async fn task_force_release(
     state: State<'_, Arc<Hub>>,
     task_id: String,
 ) -> Result<TaskDto, HubError> {
-    let result = state.apply_event(
-        parse_task_id(&task_id)?,
-        TaskEvent::Release,
-        &Actor::human(),
-        EventInput {
-            reason: Some("force_release".into()),
-            ..Default::default()
-        },
-    )?;
-    Ok(result.task.into())
+    super::hub_blocking(&state, move |hub| {
+        let result = hub.apply_event(
+            parse_task_id(&task_id)?,
+            TaskEvent::Release,
+            &Actor::human(),
+            EventInput {
+                reason: Some("force_release".into()),
+                ..Default::default()
+            },
+        )?;
+        Ok(result.task.into())
+    })
+    .await
 }
 
 /// Human-only: resume a blocked task to its `resume_to` state.
 #[tauri::command]
 pub async fn task_resume(state: State<'_, Arc<Hub>>, task_id: String) -> Result<TaskDto, HubError> {
-    let result = state.apply_event(
-        parse_task_id(&task_id)?,
-        TaskEvent::Resume,
-        &Actor::human(),
-        EventInput::default(),
-    )?;
-    Ok(result.task.into())
+    super::hub_blocking(&state, move |hub| {
+        let result = hub.apply_event(
+            parse_task_id(&task_id)?,
+            TaskEvent::Resume,
+            &Actor::human(),
+            EventInput::default(),
+        )?;
+        Ok(result.task.into())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -339,10 +352,13 @@ pub async fn lease_active(
     state: State<'_, Arc<Hub>>,
     task_id: String,
 ) -> Result<Option<LeaseDto>, HubError> {
-    let lease = state
-        .db()
-        .read(|conn| lease::active_for_task(conn, parse_task_id(&task_id)?))?;
-    Ok(lease.map(Into::into))
+    super::hub_blocking(&state, move |hub| {
+        let lease = hub
+            .db()
+            .read(|conn| lease::active_for_task(conn, parse_task_id(&task_id)?))?;
+        Ok(lease.map(Into::into))
+    })
+    .await
 }
 
 #[tauri::command]
@@ -350,10 +366,13 @@ pub async fn evidence_list(
     state: State<'_, Arc<Hub>>,
     task_id: String,
 ) -> Result<Vec<EvidenceDto>, HubError> {
-    let evidence = state
-        .db()
-        .read(|conn| evidence_store::latest_for_task(conn, parse_task_id(&task_id)?))?;
-    Ok(evidence.into_iter().map(Into::into).collect())
+    super::hub_blocking(&state, move |hub| {
+        let evidence = hub
+            .db()
+            .read(|conn| evidence_store::latest_for_task(conn, parse_task_id(&task_id)?))?;
+        Ok(evidence.into_iter().map(Into::into).collect())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -370,14 +389,26 @@ pub async fn review_queue(
                 })
         })
         .transpose()?;
-    let tasks = review::review_queue(&state, plan)?;
-    Ok(tasks.into_iter().map(Into::into).collect())
+    super::hub_blocking(&state, move |hub| {
+        Ok(review::review_queue(hub, plan)?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    })
+    .await
 }
 
 #[tauri::command]
 pub async fn escalation_list(state: State<'_, Arc<Hub>>) -> Result<Vec<EscalationDto>, HubError> {
-    let list = state.db().read(escalation::list)?;
-    Ok(list.into_iter().map(Into::into).collect())
+    super::hub_blocking(&state, |hub| {
+        Ok(hub
+            .db()
+            .read(escalation::list)?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    })
+    .await
 }
 
 /// Human-only: resolve an escalation (and resume the task unless
@@ -397,8 +428,10 @@ pub async fn escalation_resolve(
         field: Some("action".into()),
         message: "action must be reset_counter, reassign, amend_feedback or cancel_hold".into(),
     })?;
-    let task = escalation::resolve(&state, id, action, note.as_deref(), &Actor::human())?;
-    Ok(task.into())
+    super::hub_blocking(&state, move |hub| {
+        Ok(escalation::resolve(hub, id, action, note.as_deref(), &Actor::human())?.into())
+    })
+    .await
 }
 
 /// Human-only: retry a failed or pending merge for an approved task.
@@ -407,8 +440,10 @@ pub async fn merge_retry(
     state: State<'_, Arc<Hub>>,
     task_id: String,
 ) -> Result<MergeOutcomeDto, HubError> {
-    let outcome = merge::merge_retry(&state, parse_task_id(&task_id)?, &Actor::human())?;
-    Ok(outcome.into())
+    super::hub_blocking(&state, move |hub| {
+        Ok(merge::merge_retry(hub, parse_task_id(&task_id)?, &Actor::human())?.into())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -416,8 +451,10 @@ pub async fn git_task_diff(
     state: State<'_, Arc<Hub>>,
     task_id: String,
 ) -> Result<TaskDiffDto, HubError> {
-    let diff = merge::task_diff(&state, parse_task_id(&task_id)?)?;
-    Ok(diff.into())
+    super::hub_blocking(&state, move |hub| {
+        Ok(merge::task_diff(hub, parse_task_id(&task_id)?)?.into())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -425,8 +462,10 @@ pub async fn git_worktree_status(
     state: State<'_, Arc<Hub>>,
     task_id: String,
 ) -> Result<WorktreeStatusDto, HubError> {
-    let status = merge::worktree_status(&state, parse_task_id(&task_id)?)?;
-    Ok(status.into())
+    super::hub_blocking(&state, move |hub| {
+        Ok(merge::worktree_status(hub, parse_task_id(&task_id)?)?.into())
+    })
+    .await
 }
 
 pub(crate) fn parse_task_id(raw: &str) -> Result<TaskId, HubError> {

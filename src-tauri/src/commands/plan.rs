@@ -125,64 +125,73 @@ pub async fn plan_import(
         field: Some("draft".into()),
         message: format!("plan draft does not match the schema: {err}"),
     })?;
-    let imported = plan::import(&state, project_id, draft)?;
-    Ok(imported.into())
+    super::hub_blocking(&state, move |hub| {
+        Ok(plan::import(hub, project_id, draft)?.into())
+    })
+    .await
 }
 
 #[tauri::command]
 pub async fn plan_get(state: State<'_, Arc<Hub>>, id: String) -> Result<PlanVersionDto, HubError> {
-    let plan = plan::get(&state, parse_plan_id(&id)?)?;
-    Ok(plan.into())
+    super::hub_blocking(&state, move |hub| {
+        Ok(plan::get(hub, parse_plan_id(&id)?)?.into())
+    })
+    .await
 }
 
 /// Human-only: lock a draft plan version.
 #[tauri::command]
 pub async fn plan_lock(state: State<'_, Arc<Hub>>, id: String) -> Result<PlanVersionDto, HubError> {
     let locked_by = Actor::human().id.unwrap_or_else(|| "local-owner".into());
-    let plan = plan::lock(&state, parse_plan_id(&id)?, &locked_by)?;
-    Ok(plan.into())
+    super::hub_blocking(&state, move |hub| {
+        Ok(plan::lock(hub, parse_plan_id(&id)?, &locked_by)?.into())
+    })
+    .await
 }
 
 #[tauri::command]
 pub async fn plan_tree(state: State<'_, Arc<Hub>>, id: String) -> Result<PlanTreeDto, HubError> {
     let plan_id = parse_plan_id(&id)?;
-    let plan = plan::get(&state, plan_id)?;
-    let stages = plan::tree(&state, plan_id)?;
-    Ok(PlanTreeDto {
-        plan: plan.into(),
-        stages: stages
-            .into_iter()
-            .map(|stage| StageTreeDto {
-                id: stage.id.to_string(),
-                ordinal: stage.ordinal,
-                name: stage.name,
-                description: stage.description,
-                status: stage.status,
-                entry_criteria: stage
-                    .entry_criteria
-                    .into_iter()
-                    .map(|c| serde_json::to_value(c).unwrap_or(Value::Null))
-                    .collect(),
-                exit_criteria: stage
-                    .exit_criteria
-                    .into_iter()
-                    .map(|c| serde_json::to_value(c).unwrap_or(Value::Null))
-                    .collect(),
-                phases: stage
-                    .phases
-                    .into_iter()
-                    .map(|phase| PhaseTreeDto {
-                        id: phase.id.to_string(),
-                        ordinal: phase.ordinal,
-                        name: phase.name,
-                        description: phase.description,
-                        status: phase.status,
-                        tasks: phase.tasks.into_iter().map(Into::into).collect(),
-                    })
-                    .collect(),
-            })
-            .collect(),
+    super::hub_blocking(&state, move |hub| {
+        let plan = plan::get(hub, plan_id)?;
+        let stages = plan::tree(hub, plan_id)?;
+        Ok(PlanTreeDto {
+            plan: plan.into(),
+            stages: stages
+                .into_iter()
+                .map(|stage| StageTreeDto {
+                    id: stage.id.to_string(),
+                    ordinal: stage.ordinal,
+                    name: stage.name,
+                    description: stage.description,
+                    status: stage.status,
+                    entry_criteria: stage
+                        .entry_criteria
+                        .into_iter()
+                        .map(|c| serde_json::to_value(c).unwrap_or(Value::Null))
+                        .collect(),
+                    exit_criteria: stage
+                        .exit_criteria
+                        .into_iter()
+                        .map(|c| serde_json::to_value(c).unwrap_or(Value::Null))
+                        .collect(),
+                    phases: stage
+                        .phases
+                        .into_iter()
+                        .map(|phase| PhaseTreeDto {
+                            id: phase.id.to_string(),
+                            ordinal: phase.ordinal,
+                            name: phase.name,
+                            description: phase.description,
+                            status: phase.status,
+                            tasks: phase.tasks.into_iter().map(Into::into).collect(),
+                        })
+                        .collect(),
+                })
+                .collect(),
+        })
     })
+    .await
 }
 
 /// Human-only: sign off a stage that requires `ManualHumanSignoff` and re-run
@@ -198,8 +207,10 @@ pub async fn stage_sign_off(
         message: "not a valid stage id".into(),
     })?;
     let signed_by = signed_by.unwrap_or_else(|| "local-owner".into());
-    let report = sign_off_stage(&state, stage_id, &signed_by)?;
-    Ok(report.into())
+    super::hub_blocking(&state, move |hub| {
+        Ok(sign_off_stage(hub, stage_id, &signed_by)?.into())
+    })
+    .await
 }
 
 pub(crate) fn parse_plan_id(raw: &str) -> Result<PlanVersionId, HubError> {

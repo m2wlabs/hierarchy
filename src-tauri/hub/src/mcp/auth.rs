@@ -175,7 +175,11 @@ pub async fn middleware(
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
         .map(str::to_string);
-    let (agent, actor) = match authenticate(&state.hub, auth_header.as_deref()) {
+    let auth = crate::blocking(state.hub.clone(), move |hub| {
+        authenticate(hub, auth_header.as_deref())
+    })
+    .await;
+    let (agent, actor) = match auth {
         Ok(pair) => pair,
         Err(err) => {
             let mut response =

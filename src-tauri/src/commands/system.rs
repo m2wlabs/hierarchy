@@ -42,16 +42,19 @@ pub struct IntegrityReportDto {
 pub async fn db_integrity_check(
     state: State<'_, Arc<Hub>>,
 ) -> Result<IntegrityReportDto, HubError> {
-    let report = state.db().integrity_check()?;
-    let inconsistent_tasks = state
-        .db()
-        .read(hierarchy_hub::task::repo::inconsistent_tasks)?;
-    Ok(IntegrityReportDto {
-        ok: report.ok && inconsistent_tasks.is_empty(),
-        integrity: report.integrity,
-        foreign_keys: report.foreign_keys,
-        inconsistent_tasks,
+    super::hub_blocking(&state, |hub| {
+        let report = hub.db().integrity_check()?;
+        let inconsistent_tasks = hub
+            .db()
+            .read(hierarchy_hub::task::repo::inconsistent_tasks)?;
+        Ok(IntegrityReportDto {
+            ok: report.ok && inconsistent_tasks.is_empty(),
+            integrity: report.integrity,
+            foreign_keys: report.foreign_keys,
+            inconsistent_tasks,
+        })
     })
+    .await
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -66,11 +69,14 @@ pub struct RecoveryReportDto {
 /// worktrees, inconsistent tasks, pending merges). Never deletes data.
 #[tauri::command]
 pub async fn recovery_run(state: State<'_, Arc<Hub>>) -> Result<RecoveryReportDto, HubError> {
-    let report = hierarchy_hub::lease::recover(&state)?;
-    Ok(RecoveryReportDto {
-        expired_leases: report.expired_leases,
-        orphan_worktrees: report.orphan_worktrees,
-        inconsistent_tasks: report.inconsistent_tasks,
-        merge_retries: report.merge_retries,
+    super::hub_blocking(&state, |hub| {
+        let report = hierarchy_hub::lease::recover(hub)?;
+        Ok(RecoveryReportDto {
+            expired_leases: report.expired_leases,
+            orphan_worktrees: report.orphan_worktrees,
+            inconsistent_tasks: report.inconsistent_tasks,
+            merge_retries: report.merge_retries,
+        })
     })
+    .await
 }

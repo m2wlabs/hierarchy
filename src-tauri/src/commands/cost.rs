@@ -189,8 +189,13 @@ impl From<BudgetUsage> for BudgetUsageDto {
 
 #[tauri::command]
 pub async fn budget_list(state: State<'_, Arc<Hub>>) -> Result<Vec<BudgetDto>, HubError> {
-    let budgets = cost::budget_list(&state)?;
-    Ok(budgets.into_iter().map(Into::into).collect())
+    super::hub_blocking(&state, |hub| {
+        Ok(cost::budget_list(hub)?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    })
+    .await
 }
 
 /// Human-only: create or update a budget (upsert by scope + scopeId).
@@ -215,31 +220,39 @@ pub async fn budget_set(
         .id
         .filter(|id| !id.trim().is_empty())
         .unwrap_or_else(|| format!("budget-{}-{}", scope.as_str(), input.scope_id));
-    let saved = cost::budget_set(
-        &state,
-        Budget {
-            id,
-            scope,
-            scope_id: input.scope_id,
-            token_limit: input.token_limit,
-            cost_limit_micro_usd: input.cost_limit_micro_usd,
-            warn_threshold_pct: input.warn_threshold_pct.unwrap_or(80),
-            over_limit_action: action,
-        },
-    )?;
-    Ok(saved.into())
+    super::hub_blocking(&state, move |hub| {
+        let saved = cost::budget_set(
+            hub,
+            Budget {
+                id,
+                scope,
+                scope_id: input.scope_id,
+                token_limit: input.token_limit,
+                cost_limit_micro_usd: input.cost_limit_micro_usd,
+                warn_threshold_pct: input.warn_threshold_pct.unwrap_or(80),
+                over_limit_action: action,
+            },
+        )?;
+        Ok(saved.into())
+    })
+    .await
 }
 
 #[tauri::command]
 pub async fn price_table_list(state: State<'_, Arc<Hub>>) -> Result<Vec<PriceRowDto>, HubError> {
-    let rows = cost::price_table_rows(&state)?;
-    Ok(rows.into_iter().map(Into::into).collect())
+    super::hub_blocking(&state, |hub| {
+        Ok(cost::price_table_rows(hub)?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    })
+    .await
 }
 
 /// Human-only: add or replace a price row (estimates; editable from the UI).
 #[tauri::command]
 pub async fn price_table_set(state: State<'_, Arc<Hub>>, row: PriceRowDto) -> Result<(), HubError> {
-    cost::price_table_set(&state, row.into())
+    super::hub_blocking(&state, move |hub| cost::price_table_set(hub, row.into())).await
 }
 
 /// Report usage and evaluate all applicable budgets. `report_usage` is a
@@ -271,28 +284,36 @@ pub async fn report_usage(
         })?),
         None => None,
     };
-    let outcome = cost::report_usage(
-        &state,
-        UsageInput {
-            project_id,
-            task_id,
-            stage_id,
-            agent_id: input.agent_id,
-            provider: input.provider,
-            model: input.model,
-            input_tokens: input.input_tokens,
-            output_tokens: input.output_tokens,
-            cached_tokens: input.cached_tokens.unwrap_or(0),
-            cost_micro_usd: input.cost_micro_usd,
-            source: input.source.unwrap_or_else(|| "manual".into()),
-        },
-    )?;
-    Ok(outcome.into())
+    super::hub_blocking(&state, move |hub| {
+        let outcome = cost::report_usage(
+            hub,
+            UsageInput {
+                project_id,
+                task_id,
+                stage_id,
+                agent_id: input.agent_id,
+                provider: input.provider,
+                model: input.model,
+                input_tokens: input.input_tokens,
+                output_tokens: input.output_tokens,
+                cached_tokens: input.cached_tokens.unwrap_or(0),
+                cost_micro_usd: input.cost_micro_usd,
+                source: input.source.unwrap_or_else(|| "manual".into()),
+            },
+        )?;
+        Ok(outcome.into())
+    })
+    .await
 }
 
 /// Budgets with current usage, for the cost meters.
 #[tauri::command]
 pub async fn cost_meters(state: State<'_, Arc<Hub>>) -> Result<Vec<BudgetUsageDto>, HubError> {
-    let usage = cost::budget_usage_list(&state)?;
-    Ok(usage.into_iter().map(Into::into).collect())
+    super::hub_blocking(&state, |hub| {
+        Ok(cost::budget_usage_list(hub)?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    })
+    .await
 }

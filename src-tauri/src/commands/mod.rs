@@ -14,9 +14,23 @@ pub mod system;
 pub mod task;
 pub mod workspace;
 
+use hierarchy_hub::Hub;
+use hierarchy_hub::error::HubResult;
 use hierarchy_hub::workspace::Workspace;
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+use tauri::State;
 use ts_rs::TS;
+
+/// Run synchronous Hub work on Tokio's blocking pool so DB waits and slow git
+/// calls never pin an async worker thread.
+pub(crate) async fn hub_blocking<T, F>(state: &State<'_, Arc<Hub>>, f: F) -> HubResult<T>
+where
+    T: Send + 'static,
+    F: FnOnce(&Hub) -> HubResult<T> + Send + 'static,
+{
+    hierarchy_hub::blocking(state.inner().clone(), f).await
+}
 
 /// UI-facing workspace. Mirrors `hierarchy_hub::workspace::Workspace`.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]

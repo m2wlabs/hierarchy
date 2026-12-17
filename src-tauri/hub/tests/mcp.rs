@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use hierarchy_hub::Hub;
 use hierarchy_hub::agents::{self, NewAgent};
@@ -819,6 +820,176 @@ async fn contended_lock_hides_task_and_rejects_claim() {
     assert_eq!(error_code(&dependent), "task.dependencies_not_ready");
 
     first.cancel().await.ok();
+    second.cancel().await.ok();
+    fx.manager.stop(&fx.hub).await.unwrap();
+}
+
+/// Install a git merge driver that signals when it starts, sleeps for three
+/// seconds, then takes the incoming version. No PATH or global config change.
+fn configure_slow_merge_driver(repo: &Path, marker: &Path) {
+    let script = repo.parent().unwrap().join("slow-merge-driver.sh");
+    let marker_posix = marker.to_string_lossy().replace('\\', "/");
+    let script_posix = script.to_string_lossy().replace('\\', "/");
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\necho started > \"{marker_posix}\"\nsleep 3\ncp \"$3\" \"$2\"\nexit 0\n"
+        ),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    std::fs::write(repo.join(".gitattributes"), "slow.txt merge=slowdriver\n").unwrap();
+    std::fs::write(repo.join("slow.txt"), "base\n").unwrap();
+    git_ok(repo, &["add", "-A"]);
+    git_ok(repo, &["commit", "-m", "add slow merge driver fixture"]);
+    git_ok(
+        repo,
+        &[
+            "config",
+            "merge.slowdriver.driver",
+            &format!("\"{script_posix}\" %O %A %B"),
+        ],
+    );
+}
+
+#[tokio::test]
+async fn slow_merge_does_not_block_other_mcp_clients_or_the_db_lock() {
+    let fx = setup().await;
+    let marker = fx.repo.parent().unwrap().join("slow-merge.marker");
+    configure_slow_merge_driver(&fx.repo, &marker);
+
+    let worker = connect(&fx.url, &fx.worker_token).await;
+    let second = connect(&fx.url, &fx.worker2_token).await;
+    let reviewer = connect(&fx.url, &fx.reviewer_token).await;
+
+    let (is_error, claim) = call(
+        &worker,
+        "claim_task",
+        json!({ "task_id": fx.task_a.to_string() }),
+    )
+    .await;
+    assert!(!is_error, "{claim}");
+    let token = claim["lease"]["fencing_token"].as_i64().unwrap();
+    let worktree = PathBuf::from(claim["task"]["worktree_path"].as_str().unwrap());
+    // Advance the integration branch on the same file so the three-way merge
+    // must run the slow merge driver.
+    let integration =
+        hierarchy_hub::git::worktree::project_init_integration(&fx.hub, fx.project_id).unwrap();
+    let integration_worktree = PathBuf::from(integration.worktree_path);
+    std::fs::write(integration_worktree.join("slow.txt"), "from integration\n").unwrap();
+    git_ok(&integration_worktree, &["add", "slow.txt"]);
+    git_ok(
+        &integration_worktree,
+        &["commit", "-m", "integration changes slow.txt"],
+    );
+    std::fs::write(worktree.join("a.txt"), "from task a\n").unwrap();
+    std::fs::write(worktree.join("slow.txt"), "from task a\n").unwrap();
+    git_ok(&worktree, &["add", "-A"]);
+    git_ok(&worktree, &["commit", "-m", "task a work"]);
+
+    let (is_error, posted) = call(
+        &worker,
+        "post_evidence",
+        json!({
+            "task_id": fx.task_a.to_string(),
+            "fencing_token": token,
+            "kind": "command_result",
+            "payload": { "stdout": "ok" }
+        }),
+    )
+    .await;
+    assert!(!is_error, "{posted}");
+    let (is_error, confirmed) = call(
+        &worker,
+        "request_review",
+        json!({ "task_id": fx.task_a.to_string() }),
+    )
+    .await;
+    assert!(!is_error, "{confirmed}");
+
+    let (is_error, queue) = call(&reviewer, "get_review_queue", json!({})).await;
+    assert!(!is_error, "{queue}");
+    let entry = queue["queue"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["task"]["id"] == fx.task_a.to_string())
+        .expect("task a in review queue");
+    let evidence = &entry["latest_evidence"][0];
+    let review_args = json!({
+        "task_id": fx.task_a.to_string(),
+        "approved": true,
+        "feedback": "slow merge",
+        "inspected_evidence": [{
+            "id": evidence["id"],
+            "checksum_sha256": evidence["checksum_sha256"],
+        }]
+    });
+    let review_call =
+        tokio::spawn(async move { call(&reviewer, "post_review", review_args).await });
+
+    // Wait until the slow git merge has actually started, then probe from a
+    // second MCP client while it is sleeping in the driver.
+    let wait = Instant::now();
+    while !marker.exists() {
+        if review_call.is_finished() {
+            let outcome = review_call.await.unwrap();
+            panic!("post_review finished before the slow merge started: {outcome:?}");
+        }
+        assert!(
+            wait.elapsed() < Duration::from_secs(15),
+            "slow git merge never started"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        !review_call.is_finished(),
+        "the delayed merge finished before the probe"
+    );
+
+    let start = Instant::now();
+    let (is_error, available) = call(
+        &second,
+        "get_available_tasks",
+        json!({ "project_id": fx.project_id.to_string() }),
+    )
+    .await;
+    let elapsed = start.elapsed();
+    assert!(!is_error, "{available}");
+    assert!(
+        elapsed < Duration::from_millis(1000),
+        "get_available_tasks took {elapsed:?} while a slow merge was in flight"
+    );
+
+    // A direct DB read must also answer while git is sleeping: the DB mutex
+    // is not held across the git call.
+    let db_start = Instant::now();
+    let count: i64 = fx
+        .hub
+        .db()
+        .read(|conn| Ok(conn.query_row("SELECT count(*) FROM tasks", [], |row| row.get(0))?))
+        .unwrap();
+    let db_elapsed = db_start.elapsed();
+    assert_eq!(count, 3);
+    assert!(
+        db_elapsed < Duration::from_millis(500),
+        "a DB read waited {db_elapsed:?} for the in-flight git merge"
+    );
+    assert!(
+        !review_call.is_finished(),
+        "the merge was already finished when the probes returned"
+    );
+
+    let (is_error, reviewed) = review_call.await.unwrap();
+    assert!(!is_error, "{reviewed}");
+    assert_eq!(reviewed["task"]["merge_status"], "merged", "{reviewed}");
+    assert_eq!(reviewed["merge"]["merged"], true, "{reviewed}");
+
+    worker.cancel().await.ok();
     second.cancel().await.ok();
     fx.manager.stop(&fx.hub).await.unwrap();
 }

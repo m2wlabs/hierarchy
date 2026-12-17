@@ -115,14 +115,18 @@ impl McpManager {
         Self::default()
     }
 
-    pub async fn status(&self, hub: &Hub) -> McpStatus {
+    pub async fn status(&self, hub: &Arc<Hub>) -> McpStatus {
         let running = self.inner.lock().await;
         if let Some(server) = running.as_ref() {
             return McpStatus::running(server.port);
         }
+        let port = crate::blocking(hub.clone(), |hub| Ok(configured_port(hub)))
+            .await
+            .ok()
+            .flatten();
         McpStatus {
             running: false,
-            port: configured_port(hub),
+            port,
             url: None,
             error: self
                 .last_error
@@ -140,7 +144,11 @@ impl McpManager {
             return Ok(McpStatus::running(server.port));
         }
 
-        let listener = match bind_loopback(configured_port(&hub)).await {
+        let preferred = crate::blocking(hub.clone(), |hub| Ok(configured_port(hub)))
+            .await
+            .ok()
+            .flatten();
+        let listener = match bind_loopback(preferred).await {
             Ok(listener) => listener,
             Err(err) => {
                 {
@@ -152,7 +160,7 @@ impl McpManager {
                 }
                 let status = McpStatus {
                     running: false,
-                    port: configured_port(&hub),
+                    port: preferred,
                     url: None,
                     error: Some(err.to_string()),
                 };
@@ -164,7 +172,10 @@ impl McpManager {
             HubError::internal(format!("MCP listener has no local address: {err}"))
         })?;
         let port = addr.port();
-        if let Err(err) = settings::set(&hub, Scope::Computer, None, PORT_SETTING_KEY, json!(port))
+        if let Err(err) = crate::blocking(hub.clone(), move |hub| {
+            settings::set(hub, Scope::Computer, None, PORT_SETTING_KEY, json!(port))
+        })
+        .await
         {
             tracing::warn!(error = %err, "could not persist the MCP port setting");
         }
@@ -228,7 +239,7 @@ impl McpManager {
     }
 
     /// Stop the loopback MCP server if it is running.
-    pub async fn stop(&self, hub: &Hub) -> HubResult<McpStatus> {
+    pub async fn stop(&self, hub: &Arc<Hub>) -> HubResult<McpStatus> {
         let mut guard = self.inner.lock().await;
         let server = guard.take();
         if let Some(mut server) = server {
@@ -244,9 +255,13 @@ impl McpManager {
             }
             tracing::info!(port = server.port, "MCP server stopped");
         }
+        let port = crate::blocking(hub.clone(), |hub| Ok(configured_port(hub)))
+            .await
+            .ok()
+            .flatten();
         let status = McpStatus {
             running: false,
-            port: configured_port(hub),
+            port,
             url: None,
             error: None,
         };

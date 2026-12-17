@@ -72,14 +72,27 @@ pub fn run() {
             tauri::async_runtime::spawn(async move {
                 loop {
                     let seconds = {
-                        let hub = sweeper.state::<std::sync::Arc<hierarchy_hub::Hub>>();
-                        hierarchy_hub::lease::sweep_interval(&hub)
+                        let hub = sweeper
+                            .state::<std::sync::Arc<hierarchy_hub::Hub>>()
+                            .inner()
+                            .clone();
+                        hierarchy_hub::blocking(hub, |hub| {
+                            Ok(hierarchy_hub::lease::sweep_interval(hub))
+                        })
+                        .await
+                        .unwrap_or(15)
                     };
                     tokio::time::sleep(std::time::Duration::from_secs(seconds)).await;
                     let now = hierarchy_hub::clock::SystemClock::unix_ms();
                     let outcome = {
-                        let hub = sweeper.state::<std::sync::Arc<hierarchy_hub::Hub>>();
-                        hierarchy_hub::lease::sweep(&hub, now)
+                        let hub = sweeper
+                            .state::<std::sync::Arc<hierarchy_hub::Hub>>()
+                            .inner()
+                            .clone();
+                        hierarchy_hub::blocking(hub, move |hub| {
+                            hierarchy_hub::lease::sweep(hub, now)
+                        })
+                        .await
                     };
                     if let Err(err) = outcome {
                         tracing::warn!(error = %err, "lease sweep failed");

@@ -14,7 +14,11 @@ pub async fn settings_get(
     scope_id: Option<String>,
     key: String,
 ) -> Result<Option<Value>, HubError> {
-    settings::get(&state, parse_scope(&scope)?, scope_id.as_deref(), &key)
+    let scope = parse_scope(&scope)?;
+    super::hub_blocking(&state, move |hub| {
+        settings::get(hub, scope, scope_id.as_deref(), &key)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -25,13 +29,11 @@ pub async fn settings_set(
     key: String,
     value: Value,
 ) -> Result<(), HubError> {
-    settings::set(
-        &state,
-        parse_scope(&scope)?,
-        scope_id.as_deref(),
-        &key,
-        value,
-    )
+    let scope = parse_scope(&scope)?;
+    super::hub_blocking(&state, move |hub| {
+        settings::set(hub, scope, scope_id.as_deref(), &key, value)
+    })
+    .await
 }
 
 fn parse_scope(raw: &str) -> Result<Scope, HubError> {

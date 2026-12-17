@@ -16,15 +16,18 @@ pub async fn workspace_create(
     description: Option<String>,
     root_path: Option<String>,
 ) -> Result<WorkspaceDto, HubError> {
-    let workspace = workspace::create(
-        &state,
-        CreateWorkspace {
-            name,
-            description,
-            root_path,
-        },
-    )?;
-    Ok(workspace.into())
+    super::hub_blocking(&state, move |hub| {
+        let workspace = workspace::create(
+            hub,
+            CreateWorkspace {
+                name,
+                description,
+                root_path,
+            },
+        )?;
+        Ok(workspace.into())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -32,8 +35,13 @@ pub async fn workspace_list(
     state: State<'_, Arc<Hub>>,
     include_archived: Option<bool>,
 ) -> Result<Vec<WorkspaceDto>, HubError> {
-    let workspaces = workspace::list(&state, include_archived.unwrap_or(false))?;
-    Ok(workspaces.into_iter().map(Into::into).collect())
+    super::hub_blocking(&state, move |hub| {
+        Ok(workspace::list(hub, include_archived.unwrap_or(false))?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -41,8 +49,10 @@ pub async fn workspace_get(
     state: State<'_, Arc<Hub>>,
     id: String,
 ) -> Result<WorkspaceDto, HubError> {
-    let workspace = workspace::get(&state, parse_id(&id)?)?;
-    Ok(workspace.into())
+    super::hub_blocking(&state, move |hub| {
+        Ok(workspace::get(hub, parse_id(&id)?)?.into())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -51,8 +61,10 @@ pub async fn workspace_rename(
     id: String,
     name: String,
 ) -> Result<WorkspaceDto, HubError> {
-    let workspace = workspace::rename(&state, parse_id(&id)?, &name)?;
-    Ok(workspace.into())
+    super::hub_blocking(&state, move |hub| {
+        Ok(workspace::rename(hub, parse_id(&id)?, &name)?.into())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -60,8 +72,10 @@ pub async fn workspace_archive(
     state: State<'_, Arc<Hub>>,
     id: String,
 ) -> Result<WorkspaceDto, HubError> {
-    let workspace = workspace::archive(&state, parse_id(&id)?)?;
-    Ok(workspace.into())
+    super::hub_blocking(&state, move |hub| {
+        Ok(workspace::archive(hub, parse_id(&id)?)?.into())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -69,8 +83,10 @@ pub async fn workspace_open(
     state: State<'_, Arc<Hub>>,
     id: String,
 ) -> Result<WorkspaceDto, HubError> {
-    let workspace = workspace::open(&state, parse_id(&id)?)?;
-    Ok(workspace.into())
+    super::hub_blocking(&state, move |hub| {
+        Ok(workspace::open(hub, parse_id(&id)?)?.into())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -78,8 +94,13 @@ pub async fn workspace_recent(
     state: State<'_, Arc<Hub>>,
     limit: Option<u32>,
 ) -> Result<Vec<WorkspaceDto>, HubError> {
-    let workspaces = workspace::recent(&state, limit)?;
-    Ok(workspaces.into_iter().map(Into::into).collect())
+    super::hub_blocking(&state, move |hub| {
+        Ok(workspace::recent(hub, limit)?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    })
+    .await
 }
 
 fn parse_id(raw: &str) -> Result<WorkspaceId, HubError> {

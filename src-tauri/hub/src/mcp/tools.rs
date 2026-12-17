@@ -40,25 +40,25 @@ impl HierarchyMcp {
     pub fn new(hub: Arc<Hub>) -> Self {
         Self { hub }
     }
+}
 
-    fn record_call(&self, authed: &AuthedAgent, tool: &str, ok: bool) {
-        let now = self.hub.clock().now_ms();
-        let result = self.hub.db().write(|tx| {
-            audit::append(
-                tx,
-                AuditEntry {
-                    actor_type: ActorType::Agent,
-                    actor_id: Some(authed.agent.id.to_string()),
-                    ..AuditEntry::new(now, ActorType::Agent, "mcp.tool_called", "agent")
-                        .entity_id(authed.agent.id.to_string())
-                        .payload(json!({ "tool": tool, "ok": ok }))
-                },
-            )?;
-            Ok(())
-        });
-        if let Err(err) = result {
-            tracing::warn!(tool, error = %err, "failed to record MCP tool call in audit log");
-        }
+fn record_call(hub: &Hub, authed: &AuthedAgent, tool: &str, ok: bool) {
+    let now = hub.clock().now_ms();
+    let result = hub.db().write(|tx| {
+        audit::append(
+            tx,
+            AuditEntry {
+                actor_type: ActorType::Agent,
+                actor_id: Some(authed.agent.id.to_string()),
+                ..AuditEntry::new(now, ActorType::Agent, "mcp.tool_called", "agent")
+                    .entity_id(authed.agent.id.to_string())
+                    .payload(json!({ "tool": tool, "ok": ok }))
+            },
+        )?;
+        Ok(())
+    });
+    if let Err(err) = result {
+        tracing::warn!(tool, error = %err, "failed to record MCP tool call in audit log");
     }
 }
 
@@ -351,7 +351,7 @@ fn error_payload(err: &HubError) -> String {
     .to_string()
 }
 
-async fn dispatch(hub: &Hub, authed: &AuthedAgent, tool: &str, args: Value) -> HubResult<Value> {
+fn dispatch(hub: &Hub, authed: &AuthedAgent, tool: &str, args: Value) -> HubResult<Value> {
     let actor: &Actor = &authed.actor;
     match tool {
         "register_agent" => {
@@ -824,8 +824,17 @@ impl ServerHandler for HierarchyMcp {
         };
         let tool = request.name.to_string();
         let args = request.arguments.map(Value::Object).unwrap_or(Value::Null);
-        let outcome = dispatch(&self.hub, &authed, &tool, args).await;
-        self.record_call(&authed, &tool, outcome.is_ok());
+        let outcome = {
+            let hub = self.hub.clone();
+            let authed = authed.clone();
+            let tool = tool.clone();
+            crate::blocking(hub, move |hub| {
+                let outcome = dispatch(hub, &authed, &tool, args);
+                record_call(hub, &authed, &tool, outcome.is_ok());
+                outcome
+            })
+            .await
+        };
         match outcome {
             Ok(value) => {
                 let text = serde_json::to_string_pretty(&value).unwrap_or_else(|_| "{}".into());

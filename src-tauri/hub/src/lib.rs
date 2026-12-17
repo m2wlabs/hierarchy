@@ -50,6 +50,19 @@ pub struct Hub {
     data_dir: PathBuf,
 }
 
+/// Run synchronous Hub work on Tokio's blocking pool so DB waits and slow git
+/// calls never pin an async worker thread. A panic or cancellation inside the
+/// closure is mapped to `HubError::internal`.
+pub async fn blocking<T, F>(hub: Arc<Hub>, f: F) -> HubResult<T>
+where
+    T: Send + 'static,
+    F: FnOnce(&Hub) -> HubResult<T> + Send + 'static,
+{
+    tokio::task::spawn_blocking(move || f(&hub))
+        .await
+        .map_err(|err| HubError::internal(format!("blocking Hub task failed: {err}")))?
+}
+
 impl Hub {
     pub fn new(
         db: Db,
@@ -85,5 +98,25 @@ impl Hub {
     /// Directory for Hierarchy-owned state (database, logs, worktrees).
     pub fn data_dir(&self) -> &Path {
         &self.data_dir
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn blocking_maps_join_errors_to_internal() {
+        let db = Db::open_in_memory(&crate::security::Secret::new([7u8; 32])).unwrap();
+        let hub = Arc::new(Hub::new(
+            db,
+            Arc::new(FakeClock::new(0)),
+            Box::new(crate::security::MemoryStore::new()),
+            std::env::temp_dir(),
+        ));
+        let err = blocking(hub, |_| -> HubResult<()> { panic!("boom") })
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), "internal");
     }
 }

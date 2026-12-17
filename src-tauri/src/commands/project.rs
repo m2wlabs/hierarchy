@@ -58,16 +58,19 @@ pub async fn project_create(
         field: Some("workspaceId".into()),
         message: "not a valid workspace id".into(),
     })?;
-    let project = project::create(
-        &state,
-        NewProject {
-            workspace_id,
-            name,
-            repo_path,
-            base_branch,
-        },
-    )?;
-    Ok(project.into())
+    super::hub_blocking(&state, move |hub| {
+        let project = project::create(
+            hub,
+            NewProject {
+                workspace_id,
+                name,
+                repo_path,
+                base_branch,
+            },
+        )?;
+        Ok(project.into())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -79,14 +82,21 @@ pub async fn project_list(
         field: Some("workspaceId".into()),
         message: "not a valid workspace id".into(),
     })?;
-    let projects = project::list(&state, workspace_id)?;
-    Ok(projects.into_iter().map(Into::into).collect())
+    super::hub_blocking(&state, move |hub| {
+        Ok(project::list(hub, workspace_id)?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    })
+    .await
 }
 
 #[tauri::command]
 pub async fn project_get(state: State<'_, Arc<Hub>>, id: String) -> Result<ProjectDto, HubError> {
-    let project = project::get(&state, parse_project_id(&id)?)?;
-    Ok(project.into())
+    super::hub_blocking(&state, move |hub| {
+        Ok(project::get(hub, parse_project_id(&id)?)?.into())
+    })
+    .await
 }
 
 /// Human-only: un-pause a project and resume tasks blocked by the pause.
@@ -95,7 +105,10 @@ pub async fn project_resume(
     state: State<'_, Arc<Hub>>,
     project_id: String,
 ) -> Result<(), HubError> {
-    cost::project_resume(&state, parse_project_id(&project_id)?, &Actor::human())
+    super::hub_blocking(&state, move |hub| {
+        cost::project_resume(hub, parse_project_id(&project_id)?, &Actor::human())
+    })
+    .await
 }
 
 pub(crate) fn parse_project_id(raw: &str) -> Result<ProjectId, HubError> {

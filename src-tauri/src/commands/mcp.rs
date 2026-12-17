@@ -33,7 +33,7 @@ pub async fn mcp_status(
     state: State<'_, Arc<Hub>>,
     manager: State<'_, Arc<McpManager>>,
 ) -> Result<McpStatusDto, HubError> {
-    Ok(manager.status(&state).await.into())
+    Ok(manager.status(state.inner()).await.into())
 }
 
 #[tauri::command]
@@ -50,6 +50,6 @@ pub async fn mcp_stop(
     state: State<'_, Arc<Hub>>,
     manager: State<'_, Arc<McpManager>>,
 ) -> Result<McpStatusDto, HubError> {
-    let status = manager.stop(&state).await?;
+    let status = manager.stop(state.inner()).await?;
     Ok(status.into())
 }

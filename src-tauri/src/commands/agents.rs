@@ -62,20 +62,23 @@ pub async fn agent_token_issue(
         field: Some("tier".into()),
         message: "tier must be worker, specialist, reviewer or leader".into(),
     })?;
-    let issued = agents::issue_token(
-        &state,
-        NewAgent {
-            name,
-            provider,
-            model,
-            tier,
-            declared_capabilities: declared_capabilities.unwrap_or_default(),
-        },
-    )?;
-    Ok(IssuedTokenDto {
-        agent: issued.agent.into(),
-        token: issued.token.into_inner(),
+    super::hub_blocking(&state, move |hub| {
+        let issued = agents::issue_token(
+            hub,
+            NewAgent {
+                name,
+                provider,
+                model,
+                tier,
+                declared_capabilities: declared_capabilities.unwrap_or_default(),
+            },
+        )?;
+        Ok(IssuedTokenDto {
+            agent: issued.agent.into(),
+            token: issued.token.into_inner(),
+        })
     })
+    .await
 }
 
 /// Human-only: revoke an agent token.
@@ -88,12 +91,13 @@ pub async fn agent_token_revoke(
         field: Some("id".into()),
         message: "not a valid agent id".into(),
     })?;
-    let agent = agents::revoke_token(&state, id)?;
-    Ok(agent.into())
+    super::hub_blocking(&state, move |hub| Ok(agents::revoke_token(hub, id)?.into())).await
 }
 
 #[tauri::command]
 pub async fn agent_list(state: State<'_, Arc<Hub>>) -> Result<Vec<AgentDto>, HubError> {
-    let list = agents::list(&state)?;
-    Ok(list.into_iter().map(Into::into).collect())
+    super::hub_blocking(&state, |hub| {
+        Ok(agents::list(hub)?.into_iter().map(Into::into).collect())
+    })
+    .await
 }
