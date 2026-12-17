@@ -3,6 +3,8 @@
 
 use std::path::{Path, PathBuf};
 
+use serde_json::json;
+
 use crate::Hub;
 use crate::actor::Actor;
 use crate::error::{HubError, HubResult};
@@ -68,7 +70,10 @@ pub fn merge_task(hub: &Hub, task_id: TaskId) -> HubResult<MergeOutcome> {
         .ok_or_else(|| HubError::TaskNotFound {
             id: task_id.to_string(),
         })?;
-    if task.merge_status != crate::task::MergeStatus::Pending {
+    if !matches!(
+        task.merge_status,
+        crate::task::MergeStatus::Pending | crate::task::MergeStatus::Failed
+    ) {
         return Err(HubError::MergeFailed {
             reason: format!(
                 "task is not waiting for a merge (merge status: {})",
@@ -113,6 +118,49 @@ pub fn merge_task(hub: &Hub, task_id: TaskId) -> HubResult<MergeOutcome> {
 
     worktree::with_repo_lock(&repo, || {
         let before = git::run_checked(&integration_worktree, &["rev-parse", "HEAD"])?.stdout;
+
+        // Crash idempotency: if the task branch is already part of the
+        // integration history (the process died between `git merge` and the
+        // `merge_ok` transition), report the existing merge instead of
+        // re-merging and recording the unchanged HEAD as the merge commit.
+        let ancestor = git::run(
+            &integration_worktree,
+            &["merge-base", "--is-ancestor", &branch, "HEAD"],
+        )?;
+        if ancestor.success() {
+            let (merge_commit, changed) =
+                match existing_merge_commit(&integration_worktree, &branch)? {
+                    Some(commit) => {
+                        let changed = git::run_checked(
+                            &integration_worktree,
+                            &["diff", "--name-status", &format!("{commit}^1..{commit}")],
+                        )?
+                        .stdout;
+                        (commit, changed)
+                    }
+                    None => {
+                        let base = task.base_commit.clone().unwrap_or_else(|| branch.clone());
+                        let changed = git::run_checked(
+                            &integration_worktree,
+                            &["diff", "--name-status", &format!("{base}..{branch}")],
+                        )?
+                        .stdout;
+                        (
+                            git::run_checked(&integration_worktree, &["rev-parse", &branch])?
+                                .stdout,
+                            changed,
+                        )
+                    }
+                };
+            return Ok(MergeOutcome {
+                merged: true,
+                merge_commit: Some(merge_commit),
+                changed_files: changed.lines().map(str::to_string).collect(),
+                conflict_files: vec![],
+                message: "already merged".into(),
+            });
+        }
+
         // Hub-authored merge commits need an identity; never touch user config.
         let merge = git::run(
             &integration_worktree,
@@ -143,13 +191,24 @@ pub fn merge_task(hub: &Hub, task_id: TaskId) -> HubResult<MergeOutcome> {
                 message: "merged".into(),
             })
         } else {
-            let conflicts = git::run(
+            let conflicts: Vec<String> = git::run(
                 &integration_worktree,
                 &["diff", "--name-only", "--diff-filter=U"],
             )
             .map(|output| output.stdout.lines().map(str::to_string).collect())
             .unwrap_or_default();
             let _ = git::run(&integration_worktree, &["merge", "--abort"]);
+            // A failure without conflicts is not a conflict: surface it as a
+            // merge failure so it is persisted and can be retried.
+            if conflicts.is_empty() && !merge.stderr.contains("CONFLICT") {
+                return Err(HubError::MergeFailed {
+                    reason: if merge.stderr.is_empty() {
+                        "merge failed".into()
+                    } else {
+                        merge.stderr
+                    },
+                });
+            }
             Ok(MergeOutcome {
                 merged: false,
                 merge_commit: None,
@@ -165,12 +224,49 @@ pub fn merge_task(hub: &Hub, task_id: TaskId) -> HubResult<MergeOutcome> {
     })
 }
 
+/// The merge commit that first brought `branch` into the integration history.
+fn existing_merge_commit(worktree: &Path, branch: &str) -> HubResult<Option<String>> {
+    let range = format!("{branch}..HEAD");
+    let merges = git::run_checked(
+        worktree,
+        &[
+            "rev-list",
+            "--merges",
+            "--reverse",
+            "--ancestry-path",
+            &range,
+        ],
+    )?
+    .stdout;
+    Ok(merges
+        .lines()
+        .next()
+        .filter(|line| !line.is_empty())
+        .map(str::to_string))
+}
+
 /// Merge an approved task and apply the resulting state transition.
 ///
 /// On success the task is `merged` and (by default) its worktree is removed;
 /// on conflict it returns to `in_progress` for a rebase and re-review.
 pub fn merge_approved_task(hub: &Hub, task_id: TaskId) -> HubResult<MergeOutcome> {
-    let outcome = merge_task(hub, task_id)?;
+    let outcome = match merge_task(hub, task_id) {
+        Ok(outcome) => outcome,
+        Err(err) => {
+            // Persist the failure so the UI can show it and recovery/retry can
+            // pick it up. Only approved tasks waiting for a merge are marked.
+            if let Ok(Some(task)) = hub.db().read(|conn| task_repo::get(conn, task_id))
+                && task.state == crate::state::TaskState::Approved
+                && matches!(
+                    task.merge_status,
+                    crate::task::MergeStatus::Pending | crate::task::MergeStatus::Failed
+                )
+            {
+                record_merge_failure(hub, task_id, &err)?;
+            }
+            return Err(err);
+        }
+    };
     let system = Actor::system();
 
     if outcome.merged {
@@ -205,6 +301,77 @@ pub fn merge_approved_task(hub: &Hub, task_id: TaskId) -> HubResult<MergeOutcome
     }
 
     Ok(outcome)
+}
+
+/// Persist a failed merge attempt: `merge_status = 'failed'`, the reason in
+/// `merge_error`, an audit row and a `task.merge_failed` event.
+pub fn record_merge_failure(hub: &Hub, task_id: TaskId, err: &HubError) -> HubResult<()> {
+    let now = hub.clock().now_ms();
+    let reason = err.to_string();
+    let project_id = hub.db().write(|tx| {
+        let project_id = task_repo::project_of_task(tx, task_id)?.map(|(id, _)| id);
+        tx.execute(
+            "UPDATE tasks SET merge_status = 'failed', merge_error = ?2, updated_at = ?3
+             WHERE id = ?1 AND state = 'approved' AND merge_status IN ('pending', 'failed')",
+            rusqlite::params![task_id.to_string(), reason, now],
+        )?;
+        let mut entry = crate::audit::AuditEntry::new(
+            now,
+            crate::audit::ActorType::System,
+            "task.merge_failed",
+            "task",
+        )
+        .entity_id(task_id.to_string())
+        .payload(json!({ "code": err.code(), "reason": reason }));
+        if let Some(project_id) = project_id {
+            entry = entry.project(project_id);
+        }
+        crate::audit::append(tx, entry)?;
+        Ok(project_id)
+    })?;
+    let mut event = crate::events::HubEvent::new(
+        now,
+        "task.merge_failed",
+        crate::events::EntityRef::new("task", task_id.to_string()),
+        json!({ "code": err.code(), "reason": reason }),
+    );
+    if let Some(project_id) = project_id {
+        event = event.project(project_id.to_string());
+    }
+    hub.events().publish(event);
+    Ok(())
+}
+
+/// Retry the merge of an approved task whose merge is pending or failed.
+/// Human-only; startup recovery calls [`merge_approved_task`] directly.
+pub fn merge_retry(hub: &Hub, task_id: TaskId, actor: &Actor) -> HubResult<MergeOutcome> {
+    if !actor.is_human() {
+        return Err(HubError::Forbidden {
+            action: "retry merge".into(),
+            actor: actor.kind.as_str().into(),
+        });
+    }
+    let task = hub
+        .db()
+        .read(|conn| task_repo::get(conn, task_id))?
+        .ok_or_else(|| HubError::TaskNotFound {
+            id: task_id.to_string(),
+        })?;
+    if task.state != crate::state::TaskState::Approved
+        || !matches!(
+            task.merge_status,
+            crate::task::MergeStatus::Pending | crate::task::MergeStatus::Failed
+        )
+    {
+        return Err(HubError::MergeFailed {
+            reason: format!(
+                "task is not waiting for a merge (state: {}, merge status: {})",
+                task.state.as_str(),
+                task.merge_status.as_str()
+            ),
+        });
+    }
+    merge_approved_task(hub, task_id)
 }
 
 /// Whether to remove the task worktree after a successful merge.

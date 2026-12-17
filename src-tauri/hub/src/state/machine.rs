@@ -202,6 +202,7 @@ impl Hub {
                         task.rejection_count += 1;
                     } else {
                         task.merge_status = MergeStatus::Pending;
+                        task.merge_error = None;
                     }
                     // The review row commits with the transition (D10).
                     let id = crate::ids::ReviewId::new();
@@ -224,11 +225,13 @@ impl Hub {
                 TaskEvent::MergeOk => {
                     task.merge_status = MergeStatus::Merged;
                     task.merge_commit = input.merge_commit.clone();
+                    task.merge_error = None;
                     task.block_reason = None;
                     crate::locks::release_in_tx(tx, task_id)?;
                 }
                 TaskEvent::MergeConflict => {
                     task.merge_status = MergeStatus::Conflict;
+                    task.merge_error = None;
                     task.block_reason = Some("merge_conflict".into());
                     // The lease was released at validation; hand the same agent
                     // a fresh lease so it can rebase and re-submit.

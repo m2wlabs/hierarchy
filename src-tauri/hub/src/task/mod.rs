@@ -57,6 +57,8 @@ pub struct Task {
     pub block_reason: Option<String>,
     pub resume_to: Option<TaskState>,
     pub merge_status: MergeStatus,
+    /// Why the last merge attempt failed (cleared on approval/merge/conflict).
+    pub merge_error: Option<String>,
     pub branch_name: Option<String>,
     pub worktree_path: Option<String>,
     pub base_commit: Option<String>,

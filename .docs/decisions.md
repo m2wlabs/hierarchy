@@ -365,8 +365,13 @@ to the owner instead of being decided here.
 - Human escalation actions: `reset_counter` (counter 0), `reassign` (unassign,
   resume to pending), `cancel_hold`, and `amend_feedback` (notes only, task
   stays blocked). Every action except `amend_feedback` resumes the task.
-- Approval triggers the merge gate when the task has a branch; a merge failure
-  is logged and does not undo the approval (it can be retried).
+- Approval triggers the merge gate when the task has a branch. A merge failure
+  does not undo the approval: `merge_status` becomes `failed`, the reason is
+  stored in `tasks.merge_error` (migration 0007), and an audit row plus a
+  `task.merge_failed` event are written. `merge_retry` (human-only) and startup
+  recovery retry pending or failed merges. `merge_task` is crash-idempotent: if
+  the task branch is already an ancestor of the integration head, the existing
+  merge commit is recorded instead of re-merging (review round B4).
 
 ## P2-10 Cost guardrails
 

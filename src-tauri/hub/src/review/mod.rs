@@ -104,7 +104,9 @@ pub fn post_review(
         match merge::merge_approved_task(hub, task_id) {
             Ok(outcome) => merge_outcome = Some(outcome),
             Err(err) => {
-                // The approval stands; the merge can be retried.
+                // The approval stands. `merge_approved_task` persisted the
+                // failure (`merge_status = 'failed'` + reason); startup
+                // recovery and `merge_retry` pick it up.
                 tracing::warn!(task = %task_id, error = %err, "merge gate failed after approval");
             }
         }

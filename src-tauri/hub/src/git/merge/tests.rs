@@ -448,3 +448,155 @@ fn merge_requires_the_task_to_be_approved() {
     let err = merge_approved_task(&fx.hub, task).unwrap_err();
     assert_eq!(err.code(), crate::error::codes::MERGE_FAILED);
 }
+
+fn task_row(hub: &Hub, task: TaskId) -> crate::task::Task {
+    hub.db()
+        .read(|conn| crate::task::repo::get(conn, task))
+        .unwrap()
+        .unwrap()
+}
+
+fn integration_worktree(fx: &Fixture) -> std::path::PathBuf {
+    let integration = crate::git::worktree::project_init_integration(&fx.hub, fx.project).unwrap();
+    std::path::PathBuf::from(integration.worktree_path)
+}
+
+#[test]
+fn merge_failure_is_persisted_and_retryable() {
+    let fx = setup(two_task_plan());
+    let worker = register_agent(&fx.hub, Tier::Worker);
+    let reviewer = register_agent(&fx.hub, Tier::Reviewer);
+    let task = task_by_title(&fx.hub, "Task a");
+    drive_to_approved(&fx.hub, task, &worker, &reviewer, "a.txt", "hello");
+    let mut events = fx.hub.events().subscribe();
+
+    // Dirty the integration worktree so the clean-worktree pre-check fails.
+    let integration_wt = integration_worktree(&fx);
+    std::fs::write(integration_wt.join("dirty.txt"), "uncommitted").unwrap();
+
+    let err = merge_approved_task(&fx.hub, task).unwrap_err();
+    assert_eq!(err.code(), crate::error::codes::MERGE_FAILED);
+    let row = task_row(&fx.hub, task);
+    assert_eq!(row.state, TaskState::Approved);
+    assert_eq!(row.merge_status, crate::task::MergeStatus::Failed);
+    assert!(
+        row.merge_error
+            .as_deref()
+            .unwrap_or("")
+            .contains("uncommitted"),
+        "merge_error: {:?}",
+        row.merge_error
+    );
+    let audit_count: i64 = fx
+        .hub
+        .db()
+        .read(|conn| {
+            Ok(conn.query_row(
+                "SELECT count(*) FROM audit_log WHERE action = 'task.merge_failed'",
+                [],
+                |row| row.get(0),
+            )?)
+        })
+        .unwrap();
+    assert_eq!(audit_count, 1);
+    let mut failed_event = false;
+    while let Ok(event) = events.try_recv() {
+        if event.kind == "task.merge_failed" {
+            failed_event = true;
+        }
+    }
+    assert!(failed_event, "task.merge_failed event must be published");
+
+    // Agents cannot retry; the human owner can.
+    let err = merge_retry(&fx.hub, task, &worker).unwrap_err();
+    assert_eq!(err.code(), crate::error::codes::TASK_FORBIDDEN);
+
+    std::fs::remove_file(integration_wt.join("dirty.txt")).unwrap();
+    let outcome = merge_retry(&fx.hub, task, &Actor::human()).unwrap();
+    assert!(outcome.merged);
+    let row = task_row(&fx.hub, task);
+    assert_eq!(row.merge_status, crate::task::MergeStatus::Merged);
+    assert_eq!(row.merge_error, None);
+    assert!(row.merge_commit.is_some());
+}
+
+#[test]
+fn startup_recovery_retries_failed_merge_and_unlocks_dependents() {
+    let fx = setup(fixture_plan());
+    let worker = register_agent(&fx.hub, Tier::Worker);
+    let reviewer = register_agent(&fx.hub, Tier::Reviewer);
+    let repo_init = task_by_title(&fx.hub, "Initialise repository");
+    let ci = task_by_title(&fx.hub, "Add CI pipeline");
+    drive_to_approved(&fx.hub, repo_init, &worker, &reviewer, "README.md", "hi");
+
+    let integration_wt = integration_worktree(&fx);
+    std::fs::write(integration_wt.join("dirty.txt"), "uncommitted").unwrap();
+    assert!(merge_approved_task(&fx.hub, repo_init).is_err());
+    assert_eq!(
+        task_row(&fx.hub, repo_init).merge_status,
+        crate::task::MergeStatus::Failed
+    );
+
+    // The blocker is gone when the app starts again.
+    std::fs::remove_file(integration_wt.join("dirty.txt")).unwrap();
+    let report = crate::lease::recover(&fx.hub).unwrap();
+    assert_eq!(report.merge_retries, vec![repo_init.to_string()]);
+    let row = task_row(&fx.hub, repo_init);
+    assert_eq!(row.merge_status, crate::task::MergeStatus::Merged);
+    assert_eq!(row.merge_error, None);
+
+    // The dependent task unlocks.
+    apply(
+        &fx.hub,
+        ci,
+        TaskEvent::Claim,
+        &worker,
+        EventInput::default(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn crash_between_merge_and_transition_is_idempotent() {
+    let fx = setup(two_task_plan());
+    let worker = register_agent(&fx.hub, Tier::Worker);
+    let reviewer = register_agent(&fx.hub, Tier::Reviewer);
+    let a = task_by_title(&fx.hub, "Task a");
+    let b = task_by_title(&fx.hub, "Task b");
+    drive_to_approved(&fx.hub, a, &worker, &reviewer, "a.txt", "a");
+    drive_to_approved(&fx.hub, b, &worker, &reviewer, "b.txt", "b");
+
+    // Crash simulation: the git merge happens, the transition does not.
+    let crashed = merge_task(&fx.hub, a).unwrap();
+    assert!(crashed.merged);
+    let merge_a = crashed.merge_commit.clone().unwrap();
+    let row = task_row(&fx.hub, a);
+    assert_eq!(row.state, TaskState::Approved);
+    assert_eq!(row.merge_status, crate::task::MergeStatus::Pending);
+
+    // Another task merges normally in the meantime.
+    let outcome_b = merge_approved_task(&fx.hub, b).unwrap();
+    assert!(outcome_b.merged);
+    let head_b = outcome_b.merge_commit.clone().unwrap();
+    assert_ne!(head_b, merge_a);
+
+    // Recovery completes task a exactly once with its original merge commit.
+    let recovered = merge_approved_task(&fx.hub, a).unwrap();
+    assert!(recovered.merged);
+    assert_eq!(recovered.merge_commit.as_deref(), Some(merge_a.as_str()));
+    assert!(
+        recovered.changed_files.iter().any(|f| f.contains("a.txt")),
+        "changed: {:?}",
+        recovered.changed_files
+    );
+    assert!(!recovered.changed_files.iter().any(|f| f.contains("b.txt")));
+    let row = task_row(&fx.hub, a);
+    assert_eq!(row.merge_status, crate::task::MergeStatus::Merged);
+    assert_eq!(row.merge_commit.as_deref(), Some(merge_a.as_str()));
+
+    // No duplicate merge commit was created.
+    let integration_wt = integration_worktree(&fx);
+    assert_eq!(git_stdout(&integration_wt, &["rev-parse", "HEAD"]), head_b);
+    let err = merge_retry(&fx.hub, a, &Actor::human()).unwrap_err();
+    assert_eq!(err.code(), crate::error::codes::MERGE_FAILED);
+}

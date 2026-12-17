@@ -22,6 +22,8 @@ pub struct RecoveryReport {
     /// Tasks whose stored state does not match their latest transition.
     /// Reported, never silently fixed.
     pub inconsistent_tasks: Vec<String>,
+    /// Approved tasks whose pending or failed merge was retried at startup.
+    pub merge_retries: Vec<String>,
 }
 
 /// Expire every due lease. Returns the tasks that were reclaimed.
@@ -184,11 +186,50 @@ pub fn recover(hub: &Hub) -> HubResult<RecoveryReport> {
         Ok(rows)
     })?;
 
+    let merge_retries = retry_pending_merges(hub);
+
     Ok(RecoveryReport {
         expired_leases: expired.into_iter().map(|id| id.to_string()).collect(),
         orphan_worktrees,
         inconsistent_tasks,
+        merge_retries,
     })
+}
+
+/// Retry every approved task whose merge is still pending or failed. A failed
+/// retry is recorded again by `merge_approved_task` and reported, never lost.
+fn retry_pending_merges(hub: &Hub) -> Vec<String> {
+    let pending: Vec<String> = hub
+        .db()
+        .read(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT id FROM tasks
+                 WHERE state = 'approved' AND merge_status IN ('pending', 'failed')
+                   AND branch_name IS NOT NULL
+                 ORDER BY updated_at, id",
+            )?;
+            let rows = stmt
+                .query_map([], |row| row.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })
+        .unwrap_or_default();
+    let mut retried = Vec::new();
+    for raw in pending {
+        let Ok(task_id) = raw.parse::<TaskId>() else {
+            continue;
+        };
+        match crate::git::merge::merge_approved_task(hub, task_id) {
+            Ok(outcome) => {
+                tracing::info!(task = %task_id, merged = outcome.merged, "startup recovery retried merge");
+            }
+            Err(err) => {
+                tracing::warn!(task = %task_id, error = %err, "startup recovery merge retry failed");
+            }
+        }
+        retried.push(task_id.to_string());
+    }
+    retried
 }
 
 fn orphan_worktrees(hub: &Hub) -> HubResult<Vec<String>> {
