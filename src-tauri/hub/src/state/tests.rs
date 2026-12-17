@@ -672,3 +672,90 @@ fn recovery_reports_a_clean_state() {
     let report = crate::lease::recover(&hub).unwrap();
     assert_eq!(report, crate::lease::RecoveryReport::default());
 }
+
+#[test]
+fn expired_but_unswept_lease_is_stale_everywhere() {
+    let (hub, clock) = test_hub_with_clock();
+    seed_locked_plan(&hub);
+    let (worker_actor, _) = worker(&hub);
+    let task = task_id(&hub, "Initialise repository");
+
+    // Claimed, never started: the lease expires but no sweep runs.
+    let token = claim(&hub, task, &worker_actor);
+    clock.advance(31 * 60_000);
+    let err = apply(
+        &hub,
+        task,
+        TaskEvent::Start,
+        &worker_actor,
+        with_token(token),
+    )
+    .unwrap_err();
+    assert_eq!(err.code(), crate::error::codes::LEASE_STALE);
+
+    // The sweeper reclaims it; a fresh claim starts work.
+    crate::lease::sweep(&hub, clock.now_ms()).unwrap();
+    let token = claim(&hub, task, &worker_actor);
+    apply(
+        &hub,
+        task,
+        TaskEvent::Start,
+        &worker_actor,
+        with_token(token),
+    )
+    .unwrap();
+
+    // Expire again without sweeping: every agent mutation is stale.
+    clock.advance(31 * 60_000);
+    let err = crate::lease::renew(&hub, task, token, &worker_actor).unwrap_err();
+    assert_eq!(err.code(), crate::error::codes::LEASE_STALE);
+    let err = apply(
+        &hub,
+        task,
+        TaskEvent::PostEvidence,
+        &worker_actor,
+        with_token(token),
+    )
+    .unwrap_err();
+    assert_eq!(err.code(), crate::error::codes::LEASE_STALE);
+    let err = apply(
+        &hub,
+        task,
+        TaskEvent::Release,
+        &worker_actor,
+        with_token(token),
+    )
+    .unwrap_err();
+    assert_eq!(err.code(), crate::error::codes::LEASE_STALE);
+    let err = crate::evidence::store::post_evidence(
+        &hub,
+        task,
+        &worker_actor,
+        token,
+        crate::evidence::EvidenceKind::CommandResult,
+        json!({ "output": "ok" }),
+    )
+    .unwrap_err();
+    assert_eq!(err.code(), crate::error::codes::LEASE_STALE);
+
+    // The zombie wrote nothing: still in progress, no evidence, no renewal.
+    assert_eq!(task_state(&hub, task), TaskState::InProgress);
+    let (evidence_count, renewals): (i64, i64) = hub
+        .db()
+        .read(|conn| {
+            let evidence: i64 = conn.query_row(
+                "SELECT count(*) FROM evidence WHERE task_id = ?1",
+                [task.to_string()],
+                |row| row.get(0),
+            )?;
+            let renewals: i64 = conn.query_row(
+                "SELECT renewals FROM leases WHERE task_id = ?1 ORDER BY fencing_token DESC LIMIT 1",
+                [task.to_string()],
+                |row| row.get(0),
+            )?;
+            Ok((evidence, renewals))
+        })
+        .unwrap();
+    assert_eq!(evidence_count, 0);
+    assert_eq!(renewals, 0);
+}

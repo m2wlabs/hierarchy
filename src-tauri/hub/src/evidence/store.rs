@@ -53,8 +53,9 @@ pub fn post_evidence(
         .ok_or_else(|| HubError::TaskNotFound {
             id: task_id.to_string(),
         })?;
+    let now = hub.clock().now_ms();
     hub.db().read(|conn| {
-        crate::state::machine::ensure_agent_mutation(conn, &task, actor, Some(fencing_token))
+        crate::state::machine::ensure_agent_mutation(conn, &task, actor, Some(fencing_token), now)
     })?;
 
     let payload_json = serde_json::to_string(&payload)
@@ -69,7 +70,6 @@ pub fn post_evidence(
         });
     }
     let checksum = hex::encode(Sha256::digest(payload_json.as_bytes()));
-    let now = hub.clock().now_ms();
 
     let evidence = hub.db().write(|tx| {
         let attempt_id = tx

@@ -177,6 +177,12 @@ pub fn renew(
                 task_id: task.to_string(),
             });
         }
+        // An expired lease is stale even before the sweeper reclaims it.
+        if lease.expires_at <= now {
+            return Err(HubError::LeaseStale {
+                task_id: task.to_string(),
+            });
+        }
         let cap = max_renewals(tx)?;
         if lease.renewals >= cap {
             return Err(HubError::LeaseRenewalLimit {

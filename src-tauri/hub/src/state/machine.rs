@@ -78,7 +78,7 @@ impl Hub {
                 let task = repo::get(conn, task_id)?.ok_or_else(|| HubError::TaskNotFound {
                     id: task_id.to_string(),
                 })?;
-                ensure_agent_mutation(conn, &task, actor, input.fencing_token)?;
+                ensure_agent_mutation(conn, &task, actor, input.fencing_token, now)?;
                 Ok(repo::project_of_task(conn, task_id)?.map(|(id, _)| id))
             })?;
             if let Some(project_id) = project
@@ -104,10 +104,10 @@ impl Hub {
                     guards::ensure_agent_qualified(tx, &task, actor)?;
                 }
                 TaskEvent::Start | TaskEvent::PostEvidence => {
-                    ensure_agent_mutation(tx, &task, actor, input.fencing_token)?;
+                    ensure_agent_mutation(tx, &task, actor, input.fencing_token, now)?;
                 }
                 TaskEvent::Release if actor.is_agent() => {
-                    ensure_agent_mutation(tx, &task, actor, input.fencing_token)?;
+                    ensure_agent_mutation(tx, &task, actor, input.fencing_token, now)?;
                 }
                 TaskEvent::Approve | TaskEvent::Reject => {
                     guards::ensure_reviewer_eligible(tx, &task, actor)?;
@@ -398,26 +398,29 @@ pub(crate) fn ensure_agent_mutation(
     task: &Task,
     actor: &Actor,
     presented: Option<i64>,
+    now: i64,
 ) -> HubResult<()> {
     if presented.is_some() {
-        ensure_fencing_token(conn, task.id, presented)?;
+        ensure_fencing_token(conn, task.id, presented, now)?;
         guards::ensure_lease_holder(task, actor)
     } else {
         guards::ensure_lease_holder(task, actor)?;
-        ensure_fencing_token(conn, task.id, None)
+        ensure_fencing_token(conn, task.id, None, now)
     }
 }
 
-/// Agent mutations must present the active lease's fencing token.
+/// Agent mutations must present the active lease's fencing token, and the
+/// lease must not have expired yet - even if the sweeper has not run.
 fn ensure_fencing_token(
     conn: &rusqlite::Connection,
     task_id: TaskId,
     presented: Option<i64>,
+    now: i64,
 ) -> HubResult<()> {
     let active = lease::active_for_task(conn, task_id)?.ok_or_else(|| HubError::LeaseNotFound {
         task_id: task_id.to_string(),
     })?;
-    if presented != Some(active.fencing_token) {
+    if presented != Some(active.fencing_token) || active.expires_at <= now {
         return Err(HubError::LeaseStale {
             task_id: task_id.to_string(),
         });

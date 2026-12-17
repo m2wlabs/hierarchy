@@ -258,6 +258,9 @@ to the owner instead of being decided here.
   (`lease.not_held` for foreign agents).
 - `renew` is not a state transition: it extends `expires_at` from now, is
   capped by `agents.lease_max_renewals`, and is audited/evented separately.
+- An expired lease is stale immediately (`expires_at <= now`), even before the
+  sweeper reclaims it: `renew`, `start`, `post_evidence` and agent `release`
+  all return `lease.stale` in that window (review round B2).
 - Settings keys: `agents.lease_duration_minutes` (30),
   `agents.lease_max_renewals` (8), `agents.lease_sweep_seconds` (15).
 - `lease::sweep(hub, now)` is a plain deterministic function (tests drive it
