@@ -110,3 +110,24 @@ to the owner instead of being decided here.
   replaced, as are string values with common key prefixes (`sk-`, `ghp_`,
   `xoxb-`, `AKIA`, `Bearer `, PEM private keys, compact JWTs). Secrets should
   still never be put into an audit payload.
+
+## P1-6 Workspace service, settings & commands
+
+- Services are free functions over `&Hub` (`workspace::create`, `settings::set`,
+  ...) so the Tauri command layer and the MCP layer (Phase 2) share one code
+  path. The Hub owns `Db`, `Clock`, `SecretStore`, `EventBus` and `data_dir`.
+- Phase 1 has no agents yet, so workspace/settings mutations are audited as
+  `actor_type = 'human'`. Phase 2 replaces this with the `Actor` model.
+- The last opened workspace is stored at computer scope under
+  `settings` key `current_workspace_id`.
+- Setting **values are never audited** (only scope, scope id and key): values
+  can be sensitive even though real secrets belong in the keychain.
+- Workspace `root_path` is canonicalized, must be an existing directory, and
+  must not be inside Hierarchy's own data directory.
+- Tauri commands are thin `async` wrappers returning `HubError` (already
+  serializable). DTOs live in `src-tauri/src/commands` and derive `TS`.
+- `workspace_unarchive` exists in the service (tested) but has no Tauri command
+  yet: the Phase 1 command list in the spec does not include it. Add it when the
+  selector UI needs it.
+- Events are published on the in-process `EventBus` after commit; forwarding to
+  the `hub://event` Tauri channel is wired in P1-7.

@@ -9,4 +9,6 @@ pub mod secret;
 pub mod secret_store;
 
 pub use secret::Secret;
+#[cfg(any(test, feature = "test-support"))]
+pub use secret_store::MemoryStore;
 pub use secret_store::SecretStore;

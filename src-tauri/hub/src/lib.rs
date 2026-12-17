@@ -7,10 +7,68 @@ pub mod audit;
 pub mod clock;
 pub mod db;
 pub mod error;
+pub mod events;
 pub mod graph;
 pub mod ids;
 pub mod logging;
 pub mod security;
+pub mod settings;
+pub mod workspace;
 
 pub use clock::{Clock, FakeClock, SystemClock};
 pub use error::{HubError, HubResult};
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use db::Db;
+use events::EventBus;
+use security::SecretStore;
+
+/// The Hub: owns the database, time source, secret store and event bus.
+/// Services are free functions over `&Hub` (see `workspace`, `settings`).
+pub struct Hub {
+    db: Db,
+    clock: Arc<dyn Clock>,
+    secrets: Box<dyn SecretStore>,
+    events: EventBus,
+    data_dir: PathBuf,
+}
+
+impl Hub {
+    pub fn new(
+        db: Db,
+        clock: Arc<dyn Clock>,
+        secrets: Box<dyn SecretStore>,
+        data_dir: PathBuf,
+    ) -> Self {
+        Self {
+            db,
+            clock,
+            secrets,
+            events: EventBus::default(),
+            data_dir,
+        }
+    }
+
+    pub fn db(&self) -> &Db {
+        &self.db
+    }
+
+    pub fn clock(&self) -> &dyn Clock {
+        self.clock.as_ref()
+    }
+
+    pub fn secrets(&self) -> &dyn SecretStore {
+        self.secrets.as_ref()
+    }
+
+    pub fn events(&self) -> &EventBus {
+        &self.events
+    }
+
+    /// Directory for Hierarchy-owned state (database, logs, worktrees).
+    pub fn data_dir(&self) -> &Path {
+        &self.data_dir
+    }
+}
