@@ -232,3 +232,17 @@ to the owner instead of being decided here.
   display-only and require a signoff, like `manual_human_signoff`.
 - `Actor { kind, id, tier, roles }` carries roles now; only `authorize()`
   enforces actor kind in Phase 2. Phase 8 drops RBAC into that one function.
+
+## P2-4 Agent registry & tokens
+
+- Token format: `hier_` + 64 hex chars (32 CSPRNG bytes). Returned once as
+  `Secret<String>`.
+- Stored form is `sha256$<salt hex>$<digest hex>` in `agents.token_hash`
+  (per-token 16-byte salt, constant-time compare). Authentication scans active
+  agents with a token and verifies each; with a handful of agents this is
+  cheap and avoids a separate lookup index. A future phase can add a keyed
+  index if the agent count grows.
+- Revoking clears `token_hash`, sets `status='revoked'` and
+  `trust_state='revoked'`; the agent row stays for history.
+- `authenticate()` updates `last_seen_at` and returns the `Actor` (tier from
+  the agent row). Phase 2 stores declared capabilities only; probing is Phase 4.

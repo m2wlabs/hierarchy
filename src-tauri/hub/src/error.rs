@@ -36,6 +36,9 @@ pub mod codes {
     pub const REVIEW_NOT_ELIGIBLE: &str = "review.not_eligible";
     pub const PROJECT_NOT_ACTIVE: &str = "project.not_active";
     pub const STAGE_NOT_FOUND: &str = "stage.not_found";
+    pub const AGENT_NOT_FOUND: &str = "agent.not_found";
+    pub const AGENT_NAME_TAKEN: &str = "agent.name_taken";
+    pub const AUTH_INVALID_TOKEN: &str = "auth.invalid_token";
     pub const INTERNAL: &str = "internal";
 }
 
@@ -163,6 +166,15 @@ pub enum HubError {
     #[error("stage not found: {id}")]
     StageNotFound { id: String },
 
+    #[error("agent not found: {id}")]
+    AgentNotFound { id: String },
+
+    #[error("an agent named '{name}' already exists")]
+    AgentNameTaken { name: String },
+
+    #[error("the bearer token is missing, unknown or revoked")]
+    InvalidToken,
+
     #[error("internal error: {message}")]
     Internal { message: String },
 }
@@ -200,6 +212,9 @@ impl HubError {
             HubError::ReviewerNotEligible { .. } => codes::REVIEW_NOT_ELIGIBLE,
             HubError::ProjectNotActive { .. } => codes::PROJECT_NOT_ACTIVE,
             HubError::StageNotFound { .. } => codes::STAGE_NOT_FOUND,
+            HubError::AgentNotFound { .. } => codes::AGENT_NOT_FOUND,
+            HubError::AgentNameTaken { .. } => codes::AGENT_NAME_TAKEN,
+            HubError::InvalidToken => codes::AUTH_INVALID_TOKEN,
             HubError::KeychainUnavailable { .. } => codes::KEYCHAIN_UNAVAILABLE,
             HubError::KeychainCorrupt { .. } => codes::KEYCHAIN_CORRUPT,
             HubError::KeychainMissingKey { .. } => codes::KEYCHAIN_MISSING_KEY,
@@ -341,6 +356,9 @@ mod tests {
                 status: "paused".into(),
             },
             HubError::StageNotFound { id: "x".into() },
+            HubError::AgentNotFound { id: "x".into() },
+            HubError::AgentNameTaken { name: "x".into() },
+            HubError::InvalidToken,
             HubError::KeychainUnavailable {
                 message: "x".into(),
             },

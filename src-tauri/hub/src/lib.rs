@@ -4,6 +4,7 @@
 //! This crate must not depend on `tauri`; the desktop shell wraps it.
 
 pub mod actor;
+pub mod agents;
 pub mod audit;
 pub mod clock;
 pub mod db;
