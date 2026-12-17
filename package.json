@@ -6,7 +6,10 @@
     "dev": "next dev -p 3000",
     "build": "next build",
     "tauri": "tauri",
-    "lint": "eslint"
+    "lint": "eslint",
+    "hub:test": "cargo test --manifest-path src-tauri/Cargo.toml --workspace",
+    "hub:lint": "cargo clippy --manifest-path src-tauri/Cargo.toml --workspace --all-targets -- -D warnings",
+    "hub:fmt": "cargo fmt --manifest-path src-tauri/Cargo.toml --all"
   },
   "dependencies": {
     "@phosphor-icons/react": "^2.1.10",

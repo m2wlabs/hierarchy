@@ -1,0 +1,151 @@
+//! Typed Hub errors with stable, machine-readable codes for the UI and agents.
+
+use serde::Serialize;
+
+/// Stable error codes. Never rename an existing code; the UI and agents match on them.
+pub mod codes {
+    pub const INVALID_INPUT: &str = "input.invalid";
+    pub const WORKSPACE_NOT_FOUND: &str = "workspace.not_found";
+    pub const WORKSPACE_NAME_TAKEN: &str = "workspace.name_taken";
+    pub const DB_LOCKED: &str = "db.locked";
+    pub const DB_CORRUPT: &str = "db.corrupt";
+    pub const DB_WRONG_KEY: &str = "db.wrong_key";
+    pub const KEYCHAIN_UNAVAILABLE: &str = "keychain.unavailable";
+    pub const KEYCHAIN_CORRUPT: &str = "keychain.corrupt";
+    pub const INTERNAL: &str = "internal";
+}
+
+pub type HubResult<T> = Result<T, HubError>;
+
+#[derive(Debug, thiserror::Error)]
+pub enum HubError {
+    #[error("invalid input: {message}")]
+    InvalidInput {
+        field: Option<String>,
+        message: String,
+    },
+
+    #[error("workspace not found: {id}")]
+    WorkspaceNotFound { id: String },
+
+    #[error("workspace name already in use: {name}")]
+    WorkspaceNameTaken { name: String },
+
+    #[error("database is locked by another connection")]
+    DbLocked,
+
+    #[error("database is corrupt or unreadable: {message}")]
+    DbCorrupt { message: String },
+
+    #[error("database key is wrong or the database is not a Hierarchy database")]
+    DbWrongKey,
+
+    #[error("OS keychain unavailable: {message}")]
+    KeychainUnavailable { message: String },
+
+    #[error("keychain entry is corrupt: {message}")]
+    KeychainCorrupt { message: String },
+
+    #[error("internal error: {message}")]
+    Internal { message: String },
+}
+
+impl HubError {
+    /// Stable machine-readable code.
+    pub fn code(&self) -> &'static str {
+        match self {
+            HubError::InvalidInput { .. } => codes::INVALID_INPUT,
+            HubError::WorkspaceNotFound { .. } => codes::WORKSPACE_NOT_FOUND,
+            HubError::WorkspaceNameTaken { .. } => codes::WORKSPACE_NAME_TAKEN,
+            HubError::DbLocked => codes::DB_LOCKED,
+            HubError::DbCorrupt { .. } => codes::DB_CORRUPT,
+            HubError::DbWrongKey => codes::DB_WRONG_KEY,
+            HubError::KeychainUnavailable { .. } => codes::KEYCHAIN_UNAVAILABLE,
+            HubError::KeychainCorrupt { .. } => codes::KEYCHAIN_CORRUPT,
+            HubError::Internal { .. } => codes::INTERNAL,
+        }
+    }
+
+    /// Whether retrying the same operation later may succeed.
+    pub fn retryable(&self) -> bool {
+        matches!(self, HubError::DbLocked)
+    }
+
+    pub fn invalid_input(message: impl Into<String>) -> Self {
+        HubError::InvalidInput {
+            field: None,
+            message: message.into(),
+        }
+    }
+
+    pub fn internal(message: impl Into<String>) -> Self {
+        HubError::Internal {
+            message: message.into(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct HubErrorWire<'a> {
+    code: &'a str,
+    message: String,
+    retryable: bool,
+}
+
+impl Serialize for HubError {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        HubErrorWire {
+            code: self.code(),
+            message: self.to_string(),
+            retryable: self.retryable(),
+        }
+        .serialize(serializer)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wire_shape_has_code_message_retryable() {
+        let err = HubError::DbLocked;
+        let json = serde_json::to_value(&err).unwrap();
+        assert_eq!(json["code"], "db.locked");
+        assert_eq!(json["retryable"], true);
+        assert!(json["message"].as_str().unwrap().contains("locked"));
+
+        let err = HubError::WorkspaceNotFound { id: "ws-1".into() };
+        let json = serde_json::to_value(&err).unwrap();
+        assert_eq!(json["code"], "workspace.not_found");
+        assert_eq!(json["retryable"], false);
+    }
+
+    #[test]
+    fn codes_are_unique() {
+        let all = [
+            HubError::invalid_input("x"),
+            HubError::WorkspaceNotFound { id: "x".into() },
+            HubError::WorkspaceNameTaken { name: "x".into() },
+            HubError::DbLocked,
+            HubError::DbCorrupt {
+                message: "x".into(),
+            },
+            HubError::DbWrongKey,
+            HubError::KeychainUnavailable {
+                message: "x".into(),
+            },
+            HubError::KeychainCorrupt {
+                message: "x".into(),
+            },
+            HubError::internal("x"),
+        ];
+        let mut codes: Vec<_> = all.iter().map(|e| e.code()).collect();
+        codes.sort_unstable();
+        codes.dedup();
+        assert_eq!(codes.len(), all.len());
+    }
+}

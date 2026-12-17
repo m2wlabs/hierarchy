@@ -1,0 +1,19 @@
+[package]
+name = "hierarchy-hub"
+version = "0.1.0"
+description = "Hierarchy Hub: local-first governance engine (no Tauri dependency)."
+edition = "2024"
+rust-version = "1.92"
+publish = false
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tracing = "0.1"
+tracing-appender = "0.2"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uuid = { version = "1", features = ["v7", "serde"] }
+
+[dev-dependencies]
+tempfile = "3"

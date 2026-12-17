@@ -1,3 +1,7 @@
+[workspace]
+members = [".", "hub"]
+resolver = "3"
+
 [package]
 name = "hierarchy"
 version = "0.1.0"

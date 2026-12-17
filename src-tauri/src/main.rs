@@ -2,5 +2,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
-  hierarchy_lib::run();
+    hierarchy_lib::run();
 }
