@@ -87,3 +87,26 @@ to the owner instead of being decided here.
   still a parent or still has edges fails with `graph.node_in_use`.
 - Graph repository lives in `graph/repo.rs` and takes `&Connection`; a
   `&Transaction` derefs to it, so it composes with `Db::write`.
+
+## P1-5 Audit log
+
+- **Hash spec** (implemented in `audit/chain.rs`, pinned by a fixed vector):
+  `hash = SHA-256( prev_hash_ascii || 0x00 || canonical_record_utf8 )`.
+  `prev_hash_ascii` is the previous record's 64-char lowercase hex hash; genesis
+  is 64 `0`s. `canonical_record_utf8` is compact JSON (no whitespace) of the
+  fields in this exact order: `id, ts, actor_type, actor_id, action,
+  entity_type, entity_id, workspace_id, project_id, payload`. Nullable fields
+  serialize as `null`; `payload` is a parsed JSON value so object keys are
+  sorted (serde_json default map). `seq` is excluded (SQLite assigns it).
+- **Append**: reads the previous hash and inserts inside the caller's
+  `BEGIN IMMEDIATE` transaction, so concurrent appends cannot fork the chain.
+- **VerifyReport semantics**: `checked` counts rows examined including the
+  first bad one; `first_bad_seq` is that row. Range verification seeds
+  `prev_hash` from the record before `from_seq`, so linkage is checked too.
+- **Append-only**: enforced by `BEFORE UPDATE`/`BEFORE DELETE` triggers
+  (migration 0002), not just by API surface.
+- **Redaction** is defence-in-depth, not a guarantee: payload keys containing
+  token/secret/password/api_key/authorization/private_key/credential are
+  replaced, as are string values with common key prefixes (`sk-`, `ghp_`,
+  `xoxb-`, `AKIA`, `Bearer `, PEM private keys, compact JWTs). Secrets should
+  still never be put into an audit payload.

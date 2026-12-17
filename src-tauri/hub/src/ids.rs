@@ -128,6 +128,10 @@ id_newtype!(
     GraphNodeId
 );
 id_newtype!(
+    /// An audit log record.
+    AuditId
+);
+id_newtype!(
     /// A graph edge.
     GraphEdgeId
 );

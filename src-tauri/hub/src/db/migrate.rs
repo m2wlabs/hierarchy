@@ -23,11 +23,18 @@ impl Migration {
 }
 
 /// The ordered migration list. Append only; never edit a shipped migration.
-pub const MIGRATIONS: &[Migration] = &[Migration {
-    version: 1,
-    name: "0001_initial",
-    sql: include_str!("../../migrations/0001_initial.sql"),
-}];
+pub const MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        name: "0001_initial",
+        sql: include_str!("../../migrations/0001_initial.sql"),
+    },
+    Migration {
+        version: 2,
+        name: "0002_audit_guards",
+        sql: include_str!("../../migrations/0002_audit_guards.sql"),
+    },
+];
 
 /// Bring the database up to date. Safe to call on every start.
 pub fn run(conn: &mut Connection, now_ms: i64) -> HubResult<()> {
