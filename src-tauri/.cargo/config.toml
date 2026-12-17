@@ -1,0 +1,5 @@
+[env]
+# OpenSSL's Configure needs a Windows-native Perl when building SQLCipher for
+# the MSVC target. This portable Perl lives in the gitignored .buildtools/.
+# Export OPENSSL_SRC_PERL yourself to use a different toolchain.
+OPENSSL_SRC_PERL = { value = ".buildtools/strawberry-perl/perl/bin/perl.exe", relative = true }

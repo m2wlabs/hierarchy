@@ -4,6 +4,7 @@
 //! This crate must not depend on `tauri`; the desktop shell wraps it.
 
 pub mod clock;
+pub mod db;
 pub mod error;
 pub mod ids;
 pub mod logging;

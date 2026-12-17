@@ -10,6 +10,7 @@ pub mod codes {
     pub const DB_LOCKED: &str = "db.locked";
     pub const DB_CORRUPT: &str = "db.corrupt";
     pub const DB_WRONG_KEY: &str = "db.wrong_key";
+    pub const DB_MIGRATION_CHECKSUM: &str = "db.migration_checksum";
     pub const KEYCHAIN_UNAVAILABLE: &str = "keychain.unavailable";
     pub const KEYCHAIN_CORRUPT: &str = "keychain.corrupt";
     pub const KEYCHAIN_MISSING_KEY: &str = "keychain.missing_key";
@@ -52,6 +53,9 @@ pub enum HubError {
     )]
     KeychainMissingKey { name: String },
 
+    #[error("migration {version} ({name}) was modified after being applied; refusing to start")]
+    MigrationChecksum { version: i64, name: String },
+
     #[error("internal error: {message}")]
     Internal { message: String },
 }
@@ -66,6 +70,7 @@ impl HubError {
             HubError::DbLocked => codes::DB_LOCKED,
             HubError::DbCorrupt { .. } => codes::DB_CORRUPT,
             HubError::DbWrongKey => codes::DB_WRONG_KEY,
+            HubError::MigrationChecksum { .. } => codes::DB_MIGRATION_CHECKSUM,
             HubError::KeychainUnavailable { .. } => codes::KEYCHAIN_UNAVAILABLE,
             HubError::KeychainCorrupt { .. } => codes::KEYCHAIN_CORRUPT,
             HubError::KeychainMissingKey { .. } => codes::KEYCHAIN_MISSING_KEY,
@@ -142,6 +147,10 @@ mod tests {
                 message: "x".into(),
             },
             HubError::DbWrongKey,
+            HubError::MigrationChecksum {
+                version: 1,
+                name: "x".into(),
+            },
             HubError::KeychainUnavailable {
                 message: "x".into(),
             },

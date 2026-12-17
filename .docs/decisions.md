@@ -46,3 +46,29 @@ to the owner instead of being decided here.
   Credential Manager while the test runs.
 - `MemoryStore` is compiled only under `cfg(test)` or the `test-support`
   feature. It is never reachable in production builds.
+
+## P1-3 Encrypted SQLite + migrations
+
+- **SQLCipher build on Windows**: `rusqlite` with
+  `bundled-sqlcipher-vendored-openssl`. The MSYS Perl on this machine is
+  unusable for OpenSSL's Configure (it does not produce Windows paths), so a
+  portable Strawberry Perl lives in the gitignored `src-tauri/.buildtools/`;
+  `src-tauri/.cargo/config.toml` sets `OPENSSL_SRC_PERL` to it (relative path).
+  Override by exporting your own `OPENSSL_SRC_PERL`/`PERL`. First build takes
+  ~18 minutes (OpenSSL + SQLCipher); later builds are incremental. No
+  unencrypted fallback exists.
+- **Key handling**: raw 256-bit key, `PRAGMA key = "x'<hex>'"` (no KDF; the key
+  is already random). The pragma string is never logged or attached to errors.
+- **Pragmas**: `journal_mode=WAL`, `foreign_keys=ON`, `busy_timeout=5s`,
+  `synchronous=NORMAL`.
+- **Concurrency**: one `Mutex<Connection>` for reads and writes; every write is
+  `BEGIN IMMEDIATE`. Simplest correct single-writer model for a desktop app and
+  no SQLITE_BUSY races. Revisit if P2-13's perf sanity check says otherwise.
+- **Migrations**: forward-only, embedded with `include_str!`, recorded in
+  `schema_migrations(version, name, checksum, applied_at)`. Checksum is the
+  SHA-256 of the migration SQL. A changed or unknown applied migration refuses
+  startup (`db.migration_checksum`).
+- **Pre-release rule**: until Phase 1 ships, migration `0001` may still be
+  extended (P1-4 adds the rest of the Phase 1 schema). After that it is frozen.
+- **Wrong key/corrupt file** is detected by the first query after `PRAGMA key`
+  (`SQLITE_NOTADB` -> `db.wrong_key`); no panic, no file modification.
