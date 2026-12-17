@@ -73,6 +73,9 @@ pub fn sweep(hub: &Hub, now: i64) -> HubResult<Vec<TaskId>> {
             }
         }
     }
+    // Expired locks are free resources again.
+    hub.db()
+        .write(|tx| crate::locks::purge_expired_in_tx(tx, now))?;
     Ok(expired)
 }
 

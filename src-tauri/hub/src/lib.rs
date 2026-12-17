@@ -15,6 +15,7 @@ pub mod git;
 pub mod graph;
 pub mod ids;
 pub mod lease;
+pub mod locks;
 pub mod logging;
 pub mod plan;
 pub mod project;

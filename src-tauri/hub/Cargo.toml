@@ -12,6 +12,7 @@ test-support = []
 
 [dependencies]
 getrandom = "0.4"
+globset = "0.4"
 hex = "0.4"
 keyring-core = "1"
 rusqlite = { version = "0.44", features = ["bundled-sqlcipher-vendored-openssl"] }

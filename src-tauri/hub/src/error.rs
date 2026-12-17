@@ -26,6 +26,7 @@ pub mod codes {
     pub const GIT_NOT_A_REPO: &str = "git.not_a_repo";
     pub const GIT_TIMEOUT: &str = "git.timeout";
     pub const MERGE_FAILED: &str = "merge.failed";
+    pub const LOCK_CONTENDED: &str = "lock.contended";
     pub const TASK_NOT_FOUND: &str = "task.not_found";
     pub const TASK_ILLEGAL_TRANSITION: &str = "state.illegal_transition";
     pub const TASK_STATE_CONFLICT: &str = "state.conflict";
@@ -126,6 +127,12 @@ pub enum HubError {
     #[error("merge failed: {reason}")]
     MergeFailed { reason: String },
 
+    #[error("lock '{lock_key}' is held by task {holder_task_id}")]
+    LockContended {
+        lock_key: String,
+        holder_task_id: String,
+    },
+
     #[error("task not found: {id}")]
     TaskNotFound { id: String },
 
@@ -222,6 +229,7 @@ impl HubError {
             HubError::GitNotARepo { .. } => codes::GIT_NOT_A_REPO,
             HubError::GitTimeout { .. } => codes::GIT_TIMEOUT,
             HubError::MergeFailed { .. } => codes::MERGE_FAILED,
+            HubError::LockContended { .. } => codes::LOCK_CONTENDED,
             HubError::TaskNotFound { .. } => codes::TASK_NOT_FOUND,
             HubError::IllegalTransition { .. } => codes::TASK_ILLEGAL_TRANSITION,
             HubError::StateConflict { .. } => codes::TASK_STATE_CONFLICT,

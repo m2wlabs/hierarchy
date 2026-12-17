@@ -129,6 +129,12 @@ impl Hub {
                     let agent_id = agent_id_of(actor)?;
                     task.assigned_agent_id = Some(agent_id);
                     lease_grant = Some(lease::grant_in_tx(tx, task_id, agent_id, now)?);
+                    crate::locks::acquire_in_tx(
+                        tx,
+                        &task,
+                        now,
+                        lease_grant.as_ref().map(|grant| grant.expires_at),
+                    )?;
                     repo::open_attempt(
                         tx,
                         task_id,
@@ -139,11 +145,13 @@ impl Hub {
                 }
                 TaskEvent::Release => {
                     task.assigned_agent_id = None;
+                    crate::locks::release_in_tx(tx, task_id)?;
                     repo::close_attempt(tx, task_id, "released", None, None, now)?;
                     lease::release_in_tx(tx, task_id, "released", now)?;
                 }
                 TaskEvent::LeaseExpired => {
                     task.assigned_agent_id = None;
+                    crate::locks::release_in_tx(tx, task_id)?;
                     repo::close_attempt(
                         tx,
                         task_id,
@@ -168,6 +176,7 @@ impl Hub {
                     task.merge_status = MergeStatus::Merged;
                     task.merge_commit = input.merge_commit.clone();
                     task.block_reason = None;
+                    crate::locks::release_in_tx(tx, task_id)?;
                 }
                 TaskEvent::MergeConflict => {
                     task.merge_status = MergeStatus::Conflict;

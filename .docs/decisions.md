@@ -308,3 +308,18 @@ to the owner instead of being decided here.
 - Dependents unlock implicitly: the claim guard requires dependencies to be
   `approved` **and** `merged`.
 - `task_diff` is capped at 256 KiB with an explicit truncation marker.
+
+## P2-8 Resource/path locks
+
+- Lock keys are namespaced in `resource_locks.lock_key`: `res:<lock key>` and
+  `path:<normalized path>`, so a resource name can never collide with a path.
+- Paths normalize to forward slashes, lowercase, no `./` or trailing slash
+  (Windows is case-insensitive; normalizing everywhere is predictable). Two
+  paths conflict when equal, when one is a path-component prefix of the other,
+  or when a glob on either side matches the other (`globset`).
+- Locks are acquired at claim with `expires_at` = lease expiry, and released on
+  release, lease expiry and successful merge. The lease sweeper purges expired
+  lock rows, so a stuck task cannot deadlock the plan forever.
+- `available_tasks` filters to pending tasks with dependencies approved +
+  merged, an active project, no contended lock, and (for agent callers) enough
+  tier and declared capabilities.
