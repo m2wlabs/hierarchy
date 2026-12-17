@@ -170,7 +170,7 @@ fn apply_pragmas(conn: &Connection) -> HubResult<()> {
 }
 
 pub(crate) fn map_db_error(err: rusqlite::Error) -> HubError {
-    if let rusqlite::Error::SqliteFailure(inner, _) = &err {
+    if let rusqlite::Error::SqliteFailure(inner, message) = &err {
         use rusqlite::ErrorCode;
         match inner.code {
             ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked => return HubError::DbLocked,
@@ -178,6 +178,13 @@ pub(crate) fn map_db_error(err: rusqlite::Error) -> HubError {
             ErrorCode::DatabaseCorrupt => {
                 return HubError::DbCorrupt {
                     message: "the database file is corrupt".to_string(),
+                };
+            }
+            ErrorCode::ConstraintViolation => {
+                return HubError::DbConstraint {
+                    message: message
+                        .clone()
+                        .unwrap_or_else(|| "constraint violation".to_string()),
                 };
             }
             _ => {}

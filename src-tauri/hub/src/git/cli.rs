@@ -1,0 +1,165 @@
+//! Thin, safe wrapper around the `git` executable.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use crate::error::{HubError, HubResult};
+
+/// Minimum supported git version (decision D3).
+pub const MIN_GIT_VERSION: (u32, u32) = (2, 30);
+
+#[derive(Debug, Clone)]
+pub struct GitOutput {
+    pub stdout: String,
+    pub stderr: String,
+    pub exit_code: Option<i32>,
+}
+
+impl GitOutput {
+    pub fn success(&self) -> bool {
+        self.exit_code == Some(0)
+    }
+}
+
+/// Build a git command: no shell, no credential prompts, no console window.
+fn command(repo: Option<&Path>) -> Command {
+    let mut cmd = Command::new("git");
+    if let Some(repo) = repo {
+        cmd.arg("-C").arg(repo);
+    }
+    cmd.env("GIT_TERMINAL_PROMPT", "0");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
+fn spawn_error(err: std::io::Error) -> HubError {
+    if err.kind() == std::io::ErrorKind::NotFound {
+        HubError::GitUnavailable {
+            message: "the 'git' executable was not found on PATH".into(),
+        }
+    } else {
+        HubError::GitUnavailable {
+            message: format!("could not run git: {err}"),
+        }
+    }
+}
+
+/// Run git in `repo` and return its output without judging the exit status.
+pub fn run(repo: &Path, args: &[&str]) -> HubResult<GitOutput> {
+    let output = command(Some(repo))
+        .args(args)
+        .output()
+        .map_err(spawn_error)?;
+    Ok(GitOutput {
+        stdout: String::from_utf8_lossy(&output.stdout).trim().to_string(),
+        stderr: String::from_utf8_lossy(&output.stderr).trim().to_string(),
+        exit_code: output.status.code(),
+    })
+}
+
+/// Run git and turn a non-zero exit into [`HubError::GitFailed`].
+pub fn run_checked(repo: &Path, args: &[&str]) -> HubResult<GitOutput> {
+    let output = run(repo, args)?;
+    if !output.success() {
+        return Err(HubError::GitFailed {
+            command: format!("git {}", args.join(" ")),
+            exit_code: output.exit_code,
+            stderr: output.stderr,
+        });
+    }
+    Ok(output)
+}
+
+/// Parse `git --version` into `(major, minor)`.
+pub fn git_version() -> HubResult<(u32, u32)> {
+    let output = command(None)
+        .arg("--version")
+        .output()
+        .map_err(spawn_error)?;
+    if !output.status.success() {
+        return Err(HubError::GitUnavailable {
+            message: "git --version failed".into(),
+        });
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    parse_version(&text).ok_or_else(|| HubError::GitUnavailable {
+        message: format!("cannot parse git version from '{text}'"),
+    })
+}
+
+/// Fail if git is missing or older than [`MIN_GIT_VERSION`].
+pub fn ensure_supported_version() -> HubResult<(u32, u32)> {
+    let version = git_version()?;
+    if version < MIN_GIT_VERSION {
+        return Err(HubError::GitUnavailable {
+            message: format!(
+                "git {}.{} or newer is required, found {}.{}",
+                MIN_GIT_VERSION.0, MIN_GIT_VERSION.1, version.0, version.1
+            ),
+        });
+    }
+    Ok(version)
+}
+
+/// Resolve the repository root containing `path`.
+pub fn toplevel(path: &Path) -> HubResult<PathBuf> {
+    let output = run(path, &["rev-parse", "--show-toplevel"])?;
+    if !output.success() {
+        return Err(HubError::GitNotARepo {
+            path: path.display().to_string(),
+        });
+    }
+    Ok(PathBuf::from(output.stdout))
+}
+
+/// Current branch name, or an error on a detached HEAD.
+pub fn current_branch(repo: &Path) -> HubResult<String> {
+    let output = run_checked(repo, &["symbolic-ref", "--quiet", "--short", "HEAD"])?;
+    Ok(output.stdout)
+}
+
+/// Whether a branch (or any rev) resolves to a commit.
+pub fn rev_exists(repo: &Path, rev: &str) -> HubResult<bool> {
+    let output = run(
+        repo,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("{rev}^{{commit}}"),
+        ],
+    )?;
+    Ok(output.success())
+}
+
+fn parse_version(text: &str) -> Option<(u32, u32)> {
+    // "git version 2.53.0.windows.3"
+    let rest = text.trim().strip_prefix("git version ")?;
+    let mut parts = rest.split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next()?.parse().ok()?;
+    Some((major, minor))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_git_version_strings() {
+        assert_eq!(parse_version("git version 2.53.0.windows.3"), Some((2, 53)));
+        assert_eq!(parse_version("git version 2.30.1"), Some((2, 30)));
+        assert_eq!(parse_version("nonsense"), None);
+    }
+
+    #[test]
+    fn local_git_is_supported() {
+        let version = ensure_supported_version().expect("git must be installed for the test suite");
+        assert!(version >= MIN_GIT_VERSION);
+    }
+}

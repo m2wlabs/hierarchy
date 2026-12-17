@@ -11,12 +11,19 @@ pub mod codes {
     pub const DB_CORRUPT: &str = "db.corrupt";
     pub const DB_WRONG_KEY: &str = "db.wrong_key";
     pub const DB_MIGRATION_CHECKSUM: &str = "db.migration_checksum";
+    pub const DB_CONSTRAINT: &str = "db.constraint";
     pub const KEYCHAIN_UNAVAILABLE: &str = "keychain.unavailable";
     pub const KEYCHAIN_CORRUPT: &str = "keychain.corrupt";
     pub const KEYCHAIN_MISSING_KEY: &str = "keychain.missing_key";
     pub const GRAPH_NODE_NOT_FOUND: &str = "graph.node_not_found";
     pub const GRAPH_EDGE_NOT_FOUND: &str = "graph.edge_not_found";
     pub const GRAPH_NODE_IN_USE: &str = "graph.node_in_use";
+    pub const PROJECT_NOT_FOUND: &str = "project.not_found";
+    pub const PROJECT_SLUG_TAKEN: &str = "project.slug_taken";
+    pub const PLAN_NOT_FOUND: &str = "plan.not_found";
+    pub const GIT_UNAVAILABLE: &str = "git.unavailable";
+    pub const GIT_FAILED: &str = "git.failed";
+    pub const GIT_NOT_A_REPO: &str = "git.not_a_repo";
     pub const INTERNAL: &str = "internal";
 }
 
@@ -59,6 +66,9 @@ pub enum HubError {
     #[error("migration {version} ({name}) was modified after being applied; refusing to start")]
     MigrationChecksum { version: i64, name: String },
 
+    #[error("database constraint rejected the operation: {message}")]
+    DbConstraint { message: String },
+
     #[error("graph node not found: {id}")]
     GraphNodeNotFound { id: String },
 
@@ -67,6 +77,28 @@ pub enum HubError {
 
     #[error("graph node is still referenced and cannot be deleted: {id}")]
     GraphNodeInUse { id: String },
+
+    #[error("project not found: {id}")]
+    ProjectNotFound { id: String },
+
+    #[error("a project with slug '{slug}' already exists in this workspace")]
+    ProjectSlugTaken { slug: String },
+
+    #[error("plan version not found: {id}")]
+    PlanNotFound { id: String },
+
+    #[error("git is unavailable: {message}")]
+    GitUnavailable { message: String },
+
+    #[error("git command failed ({exit_code:?}): {command}: {stderr}")]
+    GitFailed {
+        command: String,
+        exit_code: Option<i32>,
+        stderr: String,
+    },
+
+    #[error("not a git repository: {path}")]
+    GitNotARepo { path: String },
 
     #[error("internal error: {message}")]
     Internal { message: String },
@@ -83,9 +115,16 @@ impl HubError {
             HubError::DbCorrupt { .. } => codes::DB_CORRUPT,
             HubError::DbWrongKey => codes::DB_WRONG_KEY,
             HubError::MigrationChecksum { .. } => codes::DB_MIGRATION_CHECKSUM,
+            HubError::DbConstraint { .. } => codes::DB_CONSTRAINT,
             HubError::GraphNodeNotFound { .. } => codes::GRAPH_NODE_NOT_FOUND,
             HubError::GraphEdgeNotFound { .. } => codes::GRAPH_EDGE_NOT_FOUND,
             HubError::GraphNodeInUse { .. } => codes::GRAPH_NODE_IN_USE,
+            HubError::ProjectNotFound { .. } => codes::PROJECT_NOT_FOUND,
+            HubError::ProjectSlugTaken { .. } => codes::PROJECT_SLUG_TAKEN,
+            HubError::PlanNotFound { .. } => codes::PLAN_NOT_FOUND,
+            HubError::GitUnavailable { .. } => codes::GIT_UNAVAILABLE,
+            HubError::GitFailed { .. } => codes::GIT_FAILED,
+            HubError::GitNotARepo { .. } => codes::GIT_NOT_A_REPO,
             HubError::KeychainUnavailable { .. } => codes::KEYCHAIN_UNAVAILABLE,
             HubError::KeychainCorrupt { .. } => codes::KEYCHAIN_CORRUPT,
             HubError::KeychainMissingKey { .. } => codes::KEYCHAIN_MISSING_KEY,
@@ -166,9 +205,24 @@ mod tests {
                 version: 1,
                 name: "x".into(),
             },
+            HubError::DbConstraint {
+                message: "x".into(),
+            },
             HubError::GraphNodeNotFound { id: "x".into() },
             HubError::GraphEdgeNotFound { id: "x".into() },
             HubError::GraphNodeInUse { id: "x".into() },
+            HubError::ProjectNotFound { id: "x".into() },
+            HubError::ProjectSlugTaken { slug: "x".into() },
+            HubError::PlanNotFound { id: "x".into() },
+            HubError::GitUnavailable {
+                message: "x".into(),
+            },
+            HubError::GitFailed {
+                command: "x".into(),
+                exit_code: None,
+                stderr: "x".into(),
+            },
+            HubError::GitNotARepo { path: "x".into() },
             HubError::KeychainUnavailable {
                 message: "x".into(),
             },

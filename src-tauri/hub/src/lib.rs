@@ -8,11 +8,16 @@ pub mod clock;
 pub mod db;
 pub mod error;
 pub mod events;
+pub mod evidence;
+pub mod git;
 pub mod graph;
 pub mod ids;
 pub mod logging;
+pub mod plan;
+pub mod project;
 pub mod security;
 pub mod settings;
+pub mod tier;
 pub mod workspace;
 
 pub use clock::{Clock, FakeClock, SystemClock};

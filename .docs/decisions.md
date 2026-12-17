@@ -193,3 +193,23 @@ to the owner instead of being decided here.
   is unambiguous.
 - `agents` is created before `tasks` so `tasks.assigned_agent_id` can have a
   real FK.
+
+## P2-2 Plan import & lock, project creation
+
+- Plan ordinals are **positional** (array order), so "unique and contiguous"
+  holds by construction; the JSON has no ordinal fields to validate.
+- Task dependencies reference task `key`s (unique per plan), resolved after all
+  tasks are inserted.
+- `spec_hash` defaults to the SHA-256 of the draft JSON; an explicit value wins.
+- Free-text stage criteria are display-only and force a manual human signoff
+  (typed criteria: `all_phases_complete`, `no_blocked_tasks`,
+  `all_tasks_have_evidence`, `manual_human_signoff`).
+- `plan_lock` is human-only, supersedes the project's previous locked plan,
+  sets `projects.current_plan_version_id` and activates the first stage.
+- `project_create` canonicalizes to the git toplevel, validates the base
+  branch resolves to a commit, and derives the slug from the name
+  (`project.slug_taken` on collision).
+- Git access is the system CLI only (D3): argument arrays, `GIT_TERMINAL_PROMPT=0`,
+  no console window on Windows, structured `git.failed` errors.
+- Constraint violations from SQLite now surface as `db.constraint` (with the
+  trigger's message) instead of a generic internal error.

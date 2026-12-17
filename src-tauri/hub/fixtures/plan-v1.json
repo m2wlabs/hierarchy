@@ -1,0 +1,80 @@
+{
+  "schema_version": 1,
+  "blueprint_hash": "blueprint-demo",
+  "stages": [
+    {
+      "name": "Foundation",
+      "description": "Project skeleton and CI",
+      "entry_criteria": ["Spec approved"],
+      "exit_criteria": [
+        { "type": "all_phases_complete" },
+        { "type": "no_blocked_tasks" }
+      ],
+      "phases": [
+        {
+          "name": "Scaffold",
+          "description": "Repo and pipeline",
+          "tasks": [
+            {
+              "key": "repo-init",
+              "title": "Initialise repository",
+              "description": "Create the repo skeleton",
+              "min_tier": "worker",
+              "required_evidence": [
+                { "kind": "command_result", "description": "git status output" }
+              ],
+              "lock_keys": ["repo"],
+              "touches_paths": ["README.md"]
+            },
+            {
+              "key": "ci",
+              "title": "Add CI pipeline",
+              "required_evidence": [{ "kind": "test_output" }],
+              "depends_on": ["repo-init"]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Feature",
+      "description": "First vertical slice",
+      "entry_criteria": [{ "type": "manual_human_signoff" }],
+      "exit_criteria": ["Demo passes end to end"],
+      "phases": [
+        {
+          "name": "API",
+          "tasks": [
+            {
+              "key": "api",
+              "title": "Build API",
+              "min_tier": "specialist",
+              "required_capabilities": ["git", "laravel"],
+              "required_evidence": [{ "kind": "test_output" }],
+              "depends_on": ["ci"],
+              "touches_paths": ["src/api/"]
+            },
+            {
+              "key": "api-tests",
+              "title": "Test API",
+              "required_evidence": [{ "kind": "test_output" }],
+              "depends_on": ["api"]
+            }
+          ]
+        },
+        {
+          "name": "UI",
+          "tasks": [
+            {
+              "key": "ui",
+              "title": "Build UI",
+              "required_evidence": [{ "kind": "screenshot" }],
+              "depends_on": ["api"],
+              "touches_paths": ["src/ui/"]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
