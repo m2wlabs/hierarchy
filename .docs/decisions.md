@@ -442,6 +442,10 @@ to the owner instead of being decided here.
   requests get 429. Rejected requests never create an MCP session and never
   write tool audit rows. The authenticated agent is placed in the request
   extensions, which rmcp exposes to tool handlers through `http::request::Parts`.
+- **Rate limiting is intentionally post-authentication only:** the 240 req/min
+  per-agent limiter runs after the bearer token check. Tokens are 256-bit
+  random values (`hier_` + 32 CSPRNG bytes), so unauthenticated brute force is
+  infeasible; no separate per-IP failed-auth limiter is added.
 - **Deviation — `register_agent`:** tokens are issued and revoked only by a
   human in the app; an authenticated MCP tool cannot mint tokens without
   breaking that rule. The tool therefore returns the calling agent's record
@@ -554,3 +558,54 @@ to the owner instead of being decided here.
 - **Non-Windows gap:** all checks ran on Windows (primary target). The Linux
   Secret Service and macOS Keychain backends, and non-Windows `PATH` removal in
   the git-missing test, were not exercised on this machine.
+
+### Review round B1-B9 resolution
+
+- **B1** fixed in `dd9f64c`: locks live until merge/release/expiry and renew
+  extends them; proved by `locks::tests::{renew_extends_lease_and_locks,
+  locks_are_held_through_review_until_merge,
+  rejected_task_rearms_lock_expiry_with_new_lease}`.
+- **B2** fixed in `a79b188`: expired-but-unswept leases are stale everywhere;
+  proved by `state::tests::expired_but_unswept_lease_is_stale_everywhere`.
+- **B3** fixed in `3ea0ac6`: pausing a working task releases lease, locks and
+  attempt while in-review keeps locks; proved by
+  `state::tests::{pausing_a_leased_task_releases_lease_locks_and_attempt,
+  budget_pause_of_a_leased_task_releases_its_lease,
+  pausing_a_task_in_review_keeps_its_locks}`.
+- **B4** fixed in `22438e8`: merge failures are persisted and retryable and
+  merges are crash-idempotent; proved by
+  `git::merge::tests::{merge_failure_is_persisted_and_retryable,
+  startup_recovery_retries_failed_merge_and_unlocks_dependents,
+  crash_between_merge_and_transition_is_idempotent}`.
+- **B5** fixed in `f6a961d`: Hub commits/merges ignore user signing and hooks
+  and WIP commit failures are recorded; proved by
+  `git::merge::tests::{hub_commits_and_merges_ignore_user_signing_and_hooks,
+  wip_commit_failure_is_recorded_in_diagnostics}`.
+- **B6** fixed in `d7f81c4`: failed budget enforcement is surfaced, audited and
+  retryable; proved by
+  `cost::guard::tests::{failed_enforcement_is_surfaced_audited_and_retried,
+  pending_enforcement_can_be_retried_without_new_usage}`.
+- **B7** fixed in `1a27215`: lease renewals write audit rows; proved by
+  `audit::coverage_tests::every_mutating_service_function_writes_an_audit_row`
+  and `state::tests::renewal_is_bounded_and_fenced`.
+- **B8** fixed in `1c42124`: start checks state before git work and worktree
+  creation is idempotent; proved by
+  `git::merge::tests::second_start_and_repeated_worktree_create_are_idempotent`.
+- **B9** fixed in `1c42124`: paused projects defer merges and recovery
+  findings are surfaced; proved by
+  `git::merge::tests::paused_project_defers_merge_until_resume` and
+  `state::tests::recovery_reports_inconsistent_tasks_and_publishes_an_event`.
+
+### Blocking calls off the async runtime
+
+- **Tauri commands, MCP dispatch and MCP auth run on the blocking pool:**
+  `hierarchy_hub::blocking` wraps `tokio::task::spawn_blocking` and maps
+  `JoinError` to `HubError::internal`; `commands::hub_blocking` is the single
+  helper for every Hub-touching Tauri command, `mcp::tools` runs dispatch plus
+  audit recording inside it, and `mcp::auth::middleware` runs the token check
+  inside it. `McpManager` settings reads/writes and the lease sweeper use the
+  same helper. Behavior and error codes are unchanged. Proved by
+  `mcp::slow_merge_does_not_block_other_mcp_clients_or_the_db_lock` (a git
+  merge driver sleeps 3 s; a second client's `get_available_tasks` and a direct
+  DB read both answer promptly while the merge is in flight) and
+  `tests::blocking_maps_join_errors_to_internal`.
