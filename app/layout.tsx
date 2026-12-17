@@ -1,29 +1,44 @@
 import type { Metadata } from "next";
-import { Geist, Geist_Mono } from "next/font/google";
+import localFont from "next/font/local";
+import { Roboto_Mono } from "next/font/google";
+import AppShell from "@/components/shell/AppShell";
 import "./globals.css";
+import "./styles/tokens.css";
+import "./styles/base.css";
+import "./styles/scrollbar.css";
+import "./styles/components.css";
+import "./styles/layout.css";
+import "./styles/settings.css";
+import "./styles/brand.css";
 
-const geistSans = Geist({
-  variable: "--font-geist-sans",
-  subsets: ["latin"],
+const workSans = localFont({
+  src: "../fonts/WorkSans-Variable.woff2",
+  variable: "--font-work-sans",
+  weight: "100 900",
+  style: "normal",
+  display: "swap",
+  fallback: ["system-ui", "sans-serif"],
 });
 
-const geistMono = Geist_Mono({
-  variable: "--font-geist-mono",
+const robotoMono = Roboto_Mono({
   subsets: ["latin"],
+  weight: ["400", "500", "600"],
+  variable: "--font-roboto-mono",
+  display: "swap",
+  fallback: ["ui-monospace", "Consolas", "monospace"],
 });
 
 export const metadata: Metadata = {
   title: "Hierarchy",
-  description: "Hierarchy desktop app",
+  description: "The Agent Coordination Brain",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
-    <html
-      lang="en"
-      className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
-    >
-      <body className="min-h-full flex flex-col">{children}</body>
+    <html lang="en" className={`${workSans.variable} ${robotoMono.variable}`}>
+      <body>
+        <AppShell>{children}</AppShell>
+      </body>
     </html>
   );
 }

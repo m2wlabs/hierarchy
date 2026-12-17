@@ -1,0 +1,165 @@
+/* Custom scroll area + CScrollbar styles, copied from the Aurer repo
+   (aurer/app/globals.css) and mapped onto the Hierarchy palette. */
+.scroll-area {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.scroll-area__region {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-width: none;
+  /* The canvas is pinned over the region, so the browser's scroll anchoring has nothing to hold
+     on to: it would fight the canvas for the scroll position. */
+  overflow-anchor: none;
+  outline: none;
+}
+
+/* With a horizontal bar the region scrolls sideways too, and the vertical bar stops above it. */
+.scroll-area--horizontal .scroll-area__region {
+  overflow-x: auto;
+}
+
+.scroll-area--x-only {
+  flex: 0 0 auto;
+  width: 100%;
+}
+
+.scroll-area--x-only .scroll-area__region {
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+.scroll-area--horizontal .cscrollbar--vertical {
+  bottom: 12px;
+}
+
+.scroll-area__region::-webkit-scrollbar {
+  display: none;
+}
+
+.cscrollbar {
+  position: absolute;
+  opacity: 0.5;
+  pointer-events: none;
+  transition:
+    transform 0.3s cubic-bezier(0.165, 0.84, 0.44, 1),
+    opacity 0.3s cubic-bezier(0.65, 0, 0.35, 1);
+  z-index: 3;
+}
+
+.cscrollbar--vertical {
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 11px;
+  transform-origin: center right;
+}
+
+.cscrollbar--horizontal {
+  left: 0;
+  right: 0;
+  bottom: 1px;
+  height: 11px;
+  transform-origin: center bottom;
+}
+
+.cscrollbar--hidden {
+  display: none;
+}
+
+.cscrollbar--dragging,
+.cscrollbar--scrolling,
+.cscrollbar:hover {
+  opacity: 0.8;
+}
+
+.cscrollbar--vertical.cscrollbar--dragging,
+.cscrollbar--vertical.cscrollbar--scrolling,
+.cscrollbar--vertical:hover {
+  transform: scaleX(1.2);
+}
+
+.cscrollbar--horizontal.cscrollbar--dragging,
+.cscrollbar--horizontal.cscrollbar--scrolling,
+.cscrollbar--horizontal:hover {
+  transform: scaleY(1.2);
+}
+
+.cscrollbar__thumb {
+  position: absolute;
+  /* The track lets the pointer through so it does not block what is behind it; the thumb takes
+     the pointer back so it can be dragged. */
+  pointer-events: auto;
+  background-color: var(--ink-muted);
+  border-radius: 0;
+  cursor: grab;
+  margin: 0;
+  opacity: 0.4;
+  transform: translateZ(0);
+  transition:
+    transform 160ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.3s cubic-bezier(0.65, 0, 0.35, 1);
+  will-change: transform;
+}
+
+.cscrollbar--dragging .cscrollbar__thumb {
+  transition: none;
+}
+
+.cscrollbar--vertical .cscrollbar__thumb {
+  top: 0;
+  right: 0;
+  width: 3px;
+  height: 48px;
+}
+
+.cscrollbar--vertical .cscrollbar__thumb::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -8px;
+  right: 0;
+}
+
+.cscrollbar--horizontal .cscrollbar__thumb {
+  left: 0;
+  bottom: 0;
+  width: 48px;
+  height: 3px;
+}
+
+.cscrollbar--horizontal .cscrollbar__thumb::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: -8px;
+  bottom: 0;
+}
+
+.cscrollbar--dragging .cscrollbar__thumb,
+.cscrollbar--scrolling .cscrollbar__thumb,
+.cscrollbar:hover .cscrollbar__thumb {
+  background-color: var(--ink-soft);
+  opacity: 1;
+}
+
+.cscrollbar--dragging .cscrollbar__thumb {
+  cursor: grabbing;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cscrollbar,
+  .cscrollbar__thumb {
+    transition: none;
+  }
+}

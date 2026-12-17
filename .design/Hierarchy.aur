@@ -3569,10 +3569,34 @@
               "layout": "vertical",
               "gap": 10,
               "padding": 16,
-              "cornerRadius": "$radius-sm",
-              "stroke": "$border",
-              "strokeWidth": 1,
-              "fill": "$surface",
+              "cornerRadius": 0,
+              "stroke": "$bg",
+              "strokeWidth": {
+                "top": "$border-thin",
+                "right": 0,
+                "bottom": "$border-thin",
+                "left": 0
+              },
+              "fill": {
+                "type": "gradient",
+                "opacity": 1,
+                "gradientType": "linear",
+                "rotation": 90,
+                "colors": [
+                  {
+                    "color": "#FFFFFF00",
+                    "position": 0
+                  },
+                  {
+                    "color": "#F5F8F1",
+                    "position": 50
+                  },
+                  {
+                    "color": "#F5F8F100",
+                    "position": 100
+                  }
+                ]
+              },
               "children": [
                 {
                   "type": "frame",

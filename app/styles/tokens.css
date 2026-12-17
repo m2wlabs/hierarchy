@@ -1,0 +1,61 @@
+/* Hierarchy design tokens (extracted from .design/Hierarchy.aur). */
+:root {
+  color-scheme: light;
+
+  /* Brand + working palette */
+  --brand-sun: #fdffa1;
+  --brand-ink: #001010;
+  --bg: #f8f9f5;
+  --surface: #ffffff;
+  --surface-2: #eff1e7;
+  --ink: #001010;
+  --ink-muted: #58645f;
+  --ink-soft: #8c9993;
+  --border: #b5baa7;
+  --accent: #fdffa1;
+  --accent-deep: #e8ec6a;
+  --accent-soft: #fbfcd8;
+  --on-accent: #001010;
+  --on-brand: #fdffa1;
+  --success: #46b872;
+  --warning: #d58810;
+  --danger: #dd300f;
+  --info: #2c6c8a;
+  --shadow: #0010101f;
+
+  /* Type */
+  --font-sans: var(--font-work-sans), "Work Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: var(--font-roboto-mono), "Roboto Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
+  --text-display: 64px;
+  --text-h1: 40px;
+  --text-h2: 28px;
+  --text-h3: 20px;
+  --text-body: 16px;
+  --text-sm: 14px;
+  --text-xs: 12px;
+  --lh-tight: 1.05;
+  --lh-body: 1.55;
+
+  /* Spacing */
+  --space-2xs: 2.5px;
+  --space-xs: 4px;
+  --space-sm: 8px;
+  --space-md: 16px;
+  --space-lg: 24px;
+  --space-xl: 32px;
+  --space-2xl: 48px;
+
+  /* Radii */
+  --radius-sm: 8px;
+  --radius-card: 16px;
+  --radius-lg: 24px;
+  --radius-pill: 999px;
+
+  /* Strokes */
+  --border-thick: 1px;
+  --border-thin: 0.6px;
+
+  /* Sidebar collapse / expand */
+  --sidebar-duration: 280ms;
+  --sidebar-ease: cubic-bezier(0.4, 0, 0.2, 1);
+}
