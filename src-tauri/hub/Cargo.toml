@@ -6,7 +6,14 @@ edition = "2024"
 rust-version = "1.92"
 publish = false
 
+[features]
+# Exposes in-memory test doubles (e.g. MemoryStore) to integration tests.
+test-support = []
+
 [dependencies]
+getrandom = "0.4"
+hex = "0.4"
+keyring-core = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
@@ -14,6 +21,16 @@ tracing = "0.1"
 tracing-appender = "0.2"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1", features = ["v7", "serde"] }
+
+# OS keychain backend, one per platform (keyring 4 splits stores into features).
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-native-keyring-store = "1"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+apple-native-keyring-store = { version = "1", features = ["keychain"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus-secret-service-keyring-store = "1"
 
 [dev-dependencies]
 tempfile = "3"

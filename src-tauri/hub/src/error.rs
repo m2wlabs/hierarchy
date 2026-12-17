@@ -12,6 +12,7 @@ pub mod codes {
     pub const DB_WRONG_KEY: &str = "db.wrong_key";
     pub const KEYCHAIN_UNAVAILABLE: &str = "keychain.unavailable";
     pub const KEYCHAIN_CORRUPT: &str = "keychain.corrupt";
+    pub const KEYCHAIN_MISSING_KEY: &str = "keychain.missing_key";
     pub const INTERNAL: &str = "internal";
 }
 
@@ -46,6 +47,11 @@ pub enum HubError {
     #[error("keychain entry is corrupt: {message}")]
     KeychainCorrupt { message: String },
 
+    #[error(
+        "keychain entry '{name}' is missing but existing data needs it; refusing to generate a new key"
+    )]
+    KeychainMissingKey { name: String },
+
     #[error("internal error: {message}")]
     Internal { message: String },
 }
@@ -62,6 +68,7 @@ impl HubError {
             HubError::DbWrongKey => codes::DB_WRONG_KEY,
             HubError::KeychainUnavailable { .. } => codes::KEYCHAIN_UNAVAILABLE,
             HubError::KeychainCorrupt { .. } => codes::KEYCHAIN_CORRUPT,
+            HubError::KeychainMissingKey { .. } => codes::KEYCHAIN_MISSING_KEY,
             HubError::Internal { .. } => codes::INTERNAL,
         }
     }
@@ -141,6 +148,7 @@ mod tests {
             HubError::KeychainCorrupt {
                 message: "x".into(),
             },
+            HubError::KeychainMissingKey { name: "x".into() },
             HubError::internal("x"),
         ];
         let mut codes: Vec<_> = all.iter().map(|e| e.code()).collect();

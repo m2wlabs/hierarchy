@@ -21,3 +21,28 @@ to the owner instead of being decided here.
   overrides the default `info` filter.
 - **Error surface**: `HubError` serializes as `{ code, message, retryable }` with
   stable `code` strings; codes are append-only and never renamed.
+
+## P1-2 OS keychain secret store
+
+- **keyring 4 is split into `keyring-core` + per-platform store crates**, so the
+  Hub depends on `keyring-core` and (per target) `windows-native-keyring-store`,
+  `apple-native-keyring-store` (feature `keychain`) or
+  `zbus-secret-service-keyring-store`. This is the application path the crate
+  authors document; the `keyring` umbrella crate is for the CLI sample.
+- **Service name** for every entry is `com.hierarchy.app`. Well-known names:
+  `db-master-key`, `vault-key` (reserved), `agent-token-signing` (reserved).
+- **Master key**: 32 bytes from the OS CSPRNG (`getrandom`), stored hex-encoded
+  (64 ASCII bytes). Far below Windows Credential Manager's ~2.5 KB credential
+  limit; a `TooLong` error is still mapped to `keychain.unavailable` with the
+  attribute and limit in the message.
+- **Fail closed**: keychain unavailable/locked -> `keychain.unavailable`. A
+  missing entry while a database exists -> `keychain.missing_key`, and a
+  malformed entry -> `keychain.corrupt`. Neither case ever regenerates a key,
+  because that would orphan existing data; recovery is a human decision.
+- **Manual verification on Windows**: `cargo test -p hierarchy-hub --test
+  keychain -- --ignored` writes a throwaway `throwaway-<uuid>` entry under
+  service `com.hierarchy.app.test`, reads it back and deletes it. Verified
+  passing on the development machine; the entry can be inspected in Windows
+  Credential Manager while the test runs.
+- `MemoryStore` is compiled only under `cfg(test)` or the `test-support`
+  feature. It is never reachable in production builds.
