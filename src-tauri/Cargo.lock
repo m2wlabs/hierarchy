@@ -1457,6 +1457,7 @@ dependencies = [
  "tracing-appender",
  "tracing-subscriber",
  "uuid",
+ "wait-timeout",
  "windows-native-keyring-store",
  "zbus-secret-service-keyring-store",
 ]

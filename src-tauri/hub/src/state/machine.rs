@@ -65,6 +65,24 @@ impl Hub {
             lease::sweep(self, now)?;
         }
 
+        // A task's worktree is created at `start` (decision: P2-6), outside the
+        // DB transaction. Fencing is pre-checked so a zombie can never trigger
+        // git work; the transaction re-checks everything.
+        if event == TaskEvent::Start {
+            let project = self.db().read(|conn| {
+                let task = repo::get(conn, task_id)?.ok_or_else(|| HubError::TaskNotFound {
+                    id: task_id.to_string(),
+                })?;
+                ensure_agent_mutation(conn, &task, actor, input.fencing_token)?;
+                Ok(repo::project_of_task(conn, task_id)?.map(|(id, _)| id))
+            })?;
+            if let Some(project_id) = project
+                && crate::project::get(self, project_id)?.repo_path.is_some()
+            {
+                crate::git::worktree::worktree_create(self, task_id)?;
+            }
+        }
+
         let result = self.db().write(|tx| {
             let mut task = repo::get(tx, task_id)?.ok_or_else(|| HubError::TaskNotFound {
                 id: task_id.to_string(),

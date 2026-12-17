@@ -1,12 +1,19 @@
 //! Thin, safe wrapper around the `git` executable.
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+use wait_timeout::ChildExt;
 
 use crate::error::{HubError, HubResult};
 
 /// Minimum supported git version (decision D3).
 pub const MIN_GIT_VERSION: (u32, u32) = (2, 30);
+
+/// How long a single git command may run before it is killed.
+pub const GIT_TIMEOUT: Duration = Duration::from_secs(120);
 
 #[derive(Debug, Clone)]
 pub struct GitOutput {
@@ -50,16 +57,52 @@ fn spawn_error(err: std::io::Error) -> HubError {
 }
 
 /// Run git in `repo` and return its output without judging the exit status.
+///
+/// The child is killed after [`GIT_TIMEOUT`]. stdout/stderr are drained by
+/// reader threads so a chatty command cannot deadlock on a full pipe.
 pub fn run(repo: &Path, args: &[&str]) -> HubResult<GitOutput> {
-    let output = command(Some(repo))
+    let mut child = command(Some(repo))
         .args(args)
-        .output()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .map_err(spawn_error)?;
+    let stdout_pipe = child.stdout.take().expect("stdout is piped");
+    let stderr_pipe = child.stderr.take().expect("stderr is piped");
+    let stdout_reader = std::thread::spawn(move || read_all(stdout_pipe));
+    let stderr_reader = std::thread::spawn(move || read_all(stderr_pipe));
+
+    let status = match child.wait_timeout(GIT_TIMEOUT) {
+        Ok(Some(status)) => status,
+        Ok(None) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(HubError::GitTimeout {
+                command: format!("git {}", args.join(" ")),
+            });
+        }
+        Err(err) => {
+            let _ = child.kill();
+            return Err(HubError::GitUnavailable {
+                message: format!("waiting for git failed: {err}"),
+            });
+        }
+    };
+
+    let stdout = stdout_reader.join().unwrap_or_default();
+    let stderr = stderr_reader.join().unwrap_or_default();
     Ok(GitOutput {
-        stdout: String::from_utf8_lossy(&output.stdout).trim().to_string(),
-        stderr: String::from_utf8_lossy(&output.stderr).trim().to_string(),
-        exit_code: output.status.code(),
+        stdout: String::from_utf8_lossy(&stdout).trim().to_string(),
+        stderr: String::from_utf8_lossy(&stderr).trim().to_string(),
+        exit_code: status.code(),
     })
+}
+
+fn read_all(mut pipe: impl Read) -> Vec<u8> {
+    let mut buffer = Vec::new();
+    let _ = pipe.read_to_end(&mut buffer);
+    buffer
 }
 
 /// Run git and turn a non-zero exit into [`HubError::GitFailed`].

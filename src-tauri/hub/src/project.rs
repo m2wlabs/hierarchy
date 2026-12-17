@@ -62,6 +62,8 @@ pub struct Project {
     pub base_branch: Option<String>,
     pub status: ProjectStatus,
     pub current_plan_version_id: Option<PlanVersionId>,
+    pub integration_branch: Option<String>,
+    pub paused_reason: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -75,7 +77,7 @@ pub struct NewProject {
 }
 
 const COLUMNS: &str = "id, workspace_id, name, slug, repo_path, base_branch, status, \
-     current_plan_version_id, created_at, updated_at";
+     current_plan_version_id, integration_branch, paused_reason, created_at, updated_at";
 
 /// Create a project bound to an existing git repository.
 pub fn create(hub: &Hub, input: NewProject) -> HubResult<Project> {
@@ -135,6 +137,8 @@ pub fn create(hub: &Hub, input: NewProject) -> HubResult<Project> {
             base_branch: Some(base_branch),
             status: ProjectStatus::Active,
             current_plan_version_id: None,
+            integration_branch: None,
+            paused_reason: None,
             created_at: now,
             updated_at: now,
         };
@@ -239,8 +243,10 @@ fn project_from_row(row: &Row<'_>) -> rusqlite::Result<Project> {
                     Box::new(err),
                 )
             })?,
-        created_at: row.get(8)?,
-        updated_at: row.get(9)?,
+        integration_branch: row.get(8)?,
+        paused_reason: row.get(9)?,
+        created_at: row.get(10)?,
+        updated_at: row.get(11)?,
     })
 }
 

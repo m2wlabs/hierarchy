@@ -2,6 +2,7 @@
 //! (decision D3) with argument arrays, never shell strings.
 
 pub mod cli;
+pub mod worktree;
 
 pub use cli::{
     MIN_GIT_VERSION, current_branch, ensure_supported_version, git_version, rev_exists, run,

@@ -187,6 +187,10 @@ fn orphan_worktrees(hub: &Hub) -> HubResult<Vec<String>> {
         for task in task_entries {
             let task = task.map_err(|err| crate::error::HubError::internal(err.to_string()))?;
             let path = task.path().to_string_lossy().into_owned();
+            // The integration worktree is bookkeeping, not a task worktree.
+            if task.file_name().to_string_lossy() == "_integration" {
+                continue;
+            }
             if task.path().is_dir() && !known.contains(&path) {
                 orphans.push(path);
             }

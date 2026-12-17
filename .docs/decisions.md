@@ -268,3 +268,22 @@ to the owner instead of being decided here.
   a new attempt number.
 - Startup recovery reports orphan worktrees and tasks whose stored state does
   not match their latest transition. It never deletes or "fixes" anything.
+
+## P2-6 Git layer & worktrees
+
+- Every git call goes through `git::cli::run`: argument arrays, no shell,
+  `GIT_TERMINAL_PROMPT=0`, stdin null, hidden console on Windows, 120 s timeout
+  with reader threads draining stdout/stderr.
+- Per-repository locking uses a `std::sync::Mutex` (canonicalized repo path) held
+  only around git commands. The git layer is synchronous and never holds the
+  lock across an await, so an async mutex would add complexity for nothing.
+- Branch names: `<prefix>integration/<slug>` and `<prefix>task-<task id>`,
+  prefix from workspace setting `git.branch_prefix` (computer fallback),
+  default `hierarchy/`.
+- Integration worktree: `<app_data_dir>/worktrees/<project>/_integration`;
+  task worktrees: `<app_data_dir>/worktrees/<project>/task-<task id>`.
+- A task worktree is created at `start` (not claim), and only when the project
+  has a repository: plan-only projects (tests) skip it. Fencing is pre-checked
+  before any git work and re-checked inside the transaction.
+- Removal canonicalizes the path and refuses anything outside the worktree
+  root before deleting. Branch refs are always kept.
