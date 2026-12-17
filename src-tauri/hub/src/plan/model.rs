@@ -80,14 +80,14 @@ pub struct EvidenceRequirement {
 
 /// Entry/exit criteria. Free text is display-only and forces a manual human
 /// signoff before the stage can advance.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Criterion {
     Typed(TypedCriterion),
     Text(String),
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum TypedCriterion {
     AllPhasesComplete,

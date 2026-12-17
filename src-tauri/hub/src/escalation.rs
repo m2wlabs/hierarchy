@@ -52,6 +52,53 @@ impl FromStr for EscalationAction {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Escalation {
+    pub id: crate::ids::EscalationId,
+    pub task_id: TaskId,
+    pub level: String,
+    pub status: String,
+    pub created_at: i64,
+    pub resolved_at: Option<i64>,
+    pub resolution: Option<String>,
+}
+
+/// All escalations, oldest first.
+pub fn list(conn: &rusqlite::Connection) -> HubResult<Vec<Escalation>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, task_id, level, status, created_at, resolved_at, resolution
+         FROM escalations ORDER BY created_at, id",
+    )?;
+    let rows = stmt
+        .query_map([], |row| {
+            let id: String = row.get(0)?;
+            let task_id: String = row.get(1)?;
+            Ok(Escalation {
+                id: id.parse().map_err(|err| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        0,
+                        rusqlite::types::Type::Text,
+                        Box::new(err),
+                    )
+                })?,
+                task_id: task_id.parse().map_err(|err| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        1,
+                        rusqlite::types::Type::Text,
+                        Box::new(err),
+                    )
+                })?,
+                level: row.get(2)?,
+                status: row.get(3)?,
+                created_at: row.get(4)?,
+                resolved_at: row.get(5)?,
+                resolution: row.get(6)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
 /// Resolve an escalation as a human and (except for `amend_feedback`) resume
 /// the task.
 pub fn resolve(

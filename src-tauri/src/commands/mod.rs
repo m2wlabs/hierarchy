@@ -3,9 +3,14 @@
 //! Every command returns `Result<T, HubError>`; the error serializes as
 //! `{ code, message, retryable }` so the UI can match on `code`.
 
+pub mod agents;
 pub mod audit;
+pub mod cost;
+pub mod plan;
+pub mod project;
 pub mod settings;
 pub mod system;
+pub mod task;
 pub mod workspace;
 
 use hierarchy_hub::workspace::Workspace;

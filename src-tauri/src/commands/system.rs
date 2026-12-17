@@ -50,3 +50,24 @@ pub async fn db_integrity_check(state: State<'_, Hub>) -> Result<IntegrityReport
         inconsistent_tasks,
     })
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct RecoveryReportDto {
+    pub expired_leases: Vec<String>,
+    pub orphan_worktrees: Vec<String>,
+    pub inconsistent_tasks: Vec<String>,
+    pub merge_retries: Vec<String>,
+}
+
+/// Run the Hub startup recovery pass on demand (expired leases, orphan
+/// worktrees, inconsistent tasks, pending merges). Never deletes data.
+#[tauri::command]
+pub async fn recovery_run(state: State<'_, Hub>) -> Result<RecoveryReportDto, HubError> {
+    let report = hierarchy_hub::lease::recover(&state)?;
+    Ok(RecoveryReportDto {
+        expired_leases: report.expired_leases,
+        orphan_worktrees: report.orphan_worktrees,
+        inconsistent_tasks: report.inconsistent_tasks,
+        merge_retries: report.merge_retries,
+    })
+}

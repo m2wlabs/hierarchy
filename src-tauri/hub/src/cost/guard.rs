@@ -705,6 +705,53 @@ fn usage_totals(conn: &Connection, scope: BudgetScope, scope_id: &str) -> HubRes
     Ok(conn.query_row(sql, [scope_id], |row| Ok((row.get(0)?, row.get(1)?)))?)
 }
 
+/// A budget together with the usage accumulated against its scope.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BudgetUsage {
+    pub budget: Budget,
+    pub used_tokens: i64,
+    pub used_cost_micro_usd: i64,
+}
+
+/// All budgets with their current usage (read-only; for cost meters).
+pub fn budget_usage_list(hub: &Hub) -> HubResult<Vec<BudgetUsage>> {
+    let budgets = budget_list(hub)?;
+    hub.db().read(|conn| {
+        let mut out = Vec::with_capacity(budgets.len());
+        for budget in budgets {
+            let (cost, tokens): (i64, i64) = match budget.scope {
+                BudgetScope::Task => conn.query_row(
+                    "SELECT coalesce(sum(cost_micro_usd), 0),
+                            coalesce(sum(input_tokens + output_tokens + cached_tokens), 0)
+                     FROM usage_events WHERE task_id = ?1",
+                    [&budget.scope_id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )?,
+                BudgetScope::Stage => conn.query_row(
+                    "SELECT coalesce(sum(cost_micro_usd), 0),
+                            coalesce(sum(input_tokens + output_tokens + cached_tokens), 0)
+                     FROM usage_events WHERE stage_id = ?1",
+                    [&budget.scope_id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )?,
+                BudgetScope::Project => conn.query_row(
+                    "SELECT coalesce(sum(cost_micro_usd), 0),
+                            coalesce(sum(input_tokens + output_tokens + cached_tokens), 0)
+                     FROM usage_events WHERE project_id = ?1",
+                    [&budget.scope_id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )?,
+            };
+            out.push(BudgetUsage {
+                budget,
+                used_tokens: tokens,
+                used_cost_micro_usd: cost,
+            });
+        }
+        Ok(out)
+    })
+}
+
 fn budget_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Budget> {
     let scope_raw: String = row.get(1)?;
     let action_raw: String = row.get(6)?;

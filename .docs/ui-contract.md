@@ -29,6 +29,30 @@ Conventions:
 | `keychain.corrupt` | Stored key is corrupt | no |
 | `keychain.missing_key` | Key gone but data exists | no |
 | `graph.node_not_found` / `graph.edge_not_found` / `graph.node_in_use` | Graph repository | no |
+| `project.not_found` | Unknown project id | no |
+| `project.slug_taken` | Project name slug already used in this workspace | no |
+| `project.paused` | Operation needs an active project (claim, merge) | yes (after resume) |
+| `project.not_active` | Claim on a non-active project | yes (after resume) |
+| `plan.not_found` | Unknown plan version id | no |
+| `task.not_found` | Unknown task id | no |
+| `task.dependencies_not_ready` | A dependency is not approved + merged yet | yes |
+| `task.tier_too_low` / `task.capability_missing` | Claiming agent is not qualified | no |
+| `state.illegal_transition` | Event is not allowed from the current state | no |
+| `state.conflict` | `expected_version` mismatch (optimistic concurrency) | yes (refetch) |
+| `state.forbidden` | Actor may not perform this event | no |
+| `lease.not_held` / `lease.not_found` / `lease.stale` | Fencing token is missing, unknown or expired | no (re-claim) |
+| `lease.renewal_limit` | Lease reached its maximum renewals | no (release/expire) |
+| `lock.contended` | Lock key or touched path is held by another task (holder id in message) | yes (later) |
+| `evidence.invalid` | Missing required evidence kind (list in message) | no |
+| `review.self_review` / `review.not_eligible` | Reviewer is the author (any attempt) or tier < reviewer | no |
+| `review.stale_evidence` | Inspected evidence ids/checksums != latest evidence set | yes (refetch evidence) |
+| `escalation.not_found` / `escalation.not_open` | Unknown or already resolved escalation | no |
+| `git.unavailable` / `git.not_a_repo` / `git.failed` / `git.timeout` | Git layer errors (command + stderr in message) | no / yes |
+| `merge.failed` | Non-conflict merge failure (`merge_error` persisted) | yes (retry) |
+| `price.missing` | No price row for provider/model | no |
+| `budget.exhausted` | Budget for task/stage/project is at or over limit | yes (after raise) |
+| `stage.not_found` | Unknown stage id | no |
+| `agent.not_found` / `agent.name_taken` / `auth.invalid_token` | Agent registry / MCP bearer token | no |
 | `internal` | Unexpected error | no |
 
 ## Events
@@ -55,6 +79,25 @@ Phase 1 kinds: `workspace.created`, `workspace.renamed`, `workspace.archived`,
 
 Consumer: **Workspace Home** (live workspace list), **Settings** (live values),
 **Audit Log** (live append).
+
+Phase 2 kinds (all listed in `HUB_EVENT_KINDS` in `lib/hub/events.ts`):
+`app.first_run`, `project.created`, `project.integration_initialized`,
+`plan.imported`, `plan.locked`, `stage.activated`, `stage.completed`,
+`stage.signed_off`, `phase.completed`, `task.transition`, `task.lease_renewed`,
+`task.merged`, `task.conflict`, `task.merge_failed`, `task.worktree_created`,
+`escalation.opened`, `budget.warning`, `budget.paused`, `agent.token_issued`,
+`agent.token_revoked`, `recovery.inconsistent_tasks`, `mcp.status`.
+
+**Resync pattern:** keep the highest `seq` seen. On a `seq` gap (or on window
+focus after a reconnect) refetch every list the current screen shows; the
+`HubEvent` payload is only a hint to refetch. Do not derive durable state from
+events alone.
+
+Consumer map: **Project Dashboard** (project/plan/stage events), **Task Board**
+(`task.*`, `escalation.opened`, `recovery.inconsistent_tasks`), **Evidence
+Vault** (`task.transition` to `in_review`), **Settings > Budgets**
+(`budget.warning`, `budget.paused`), **Settings > Agents / MCP** (`agent.*`,
+`mcp.status`).
 
 ---
 
@@ -148,11 +191,339 @@ Phase 1 settings keys with real backing:
 ## System commands
 
 ### `db_integrity_check`
-- Args: none. Returns: `IntegrityReportDto { ok, integrity, foreign_keys }`.
+- Args: none. Returns: `IntegrityReportDto { ok, integrity, foreign_keys, inconsistent_tasks }`.
+  `ok` is false when SQLite reports a problem **or** any task's stored state
+  does not match its latest transition.
 - Screen: **Settings > Advanced > Data & storage** - "Integrity check" button.
+  Show inconsistent task ids as a warning list with links to the Task Board.
+
+### `recovery_run`
+- Args: none. Returns: `RecoveryReportDto { expired_leases, orphan_worktrees, inconsistent_tasks, merge_retries }`.
+- Runs the same pass as startup recovery: expires stale leases, closes orphan
+  lease rows, retries pending/failed merges, reports orphan worktrees and
+  inconsistent tasks (never deletes or rewrites anything). Publishes
+  `recovery.inconsistent_tasks` when findings exist.
+- Screen: **Settings > Advanced > Data & storage** - "Run recovery" button;
+  **Project Dashboard** may offer the same action.
+- Errors: `db.locked`, `internal`. Empty result means a clean pass.
 
 ## Dev console
 
 `app/dev/hub/page.hub.tsx` is a throwaway manual-verification page, routed only
 when `NEXT_PUBLIC_HUB_DEV=1` (see `next.config.ts` `pageExtensions`). It is not
-product UI and must not be styled or shipped.
+product UI and must not be styled or shipped. Phase 2 adds: project selection,
+plan import/lock, plan tree with stage sign-off, task table with live lease
+countdown, transition history, force release, resume, merge retry, escalations
+with resolve actions, cost meters, usage reporting, budget entry, agent token
+issue/revoke, and recovery/diagnostics.
+
+---
+
+# Phase 2
+
+Backed settings keys (all computer scope unless noted; values JSON in SQLite):
+
+| Key | Meaning |
+| :-- | :-- |
+| `agents.lease_duration_minutes` | Lease length in minutes (default 30). |
+| `agents.lease_max_renewals` | Max renewals per lease (default 8). |
+| `agents.lease_sweep_seconds` | Sweeper interval in seconds (default 15). |
+| `agents.rejection_threshold` | Rejections before escalation (default 3). |
+| `git.branch_prefix` | Task branch prefix (default `hierarchy/`; workspace or project scope overrides computer). |
+| `git.worktree_auto_cleanup` | Remove task worktree after merge (default `true`). |
+| `budgets.default_task_cost_micro_usd` | Default per-task cost limit applied when a plan is locked. |
+| `budgets.default_stage_cost_micro_usd` | Default per-stage cost limit. |
+| `budgets.default_project_cost_micro_usd` | Default per-project cost limit. |
+| `budgets.default_warn_threshold_pct` | Default warning threshold (default 80). |
+| `budgets.default_over_limit_action` | `pause_task` \| `pause_project` \| `notify` (default `pause_task`). |
+| `hub.port` | Persisted port of the loopback MCP server (see `mcp-dev.md`). |
+
+## Project commands
+
+### `project_create`
+- Args: `workspace_id: string`, `name: string`, `repo_path: string`, `base_branch?: string | null`.
+- Returns: `ProjectDto { id, workspace_id, name, slug, repo_path, base_branch, status, current_plan_version_id, integration_branch, paused_reason, created_at, updated_at }`.
+- Errors: `input.invalid` (name, bad path, branch), `workspace.not_found`, `project.slug_taken`, `git.unavailable`, `git.not_a_repo`, `git.failed`.
+- Screen: **Project Dashboard** > "New project" dialog (workspace picker, name,
+  repo folder picker via `workspace_pick_folder`, optional base branch). Show
+  detected base branch once created. Emits `project.created`.
+- UI states: loading, inline field errors, repo-not-git error toast.
+
+### `project_list`
+- Args: `workspace_id: string`. Returns: `ProjectDto[]`.
+- Errors: `input.invalid`.
+- Screen: **Workspace Home** - project list per workspace; badge `paused` and
+  `paused_reason` (e.g. `budget`). Empty state: "No projects yet."
+
+### `project_get`
+- Args: `id: string`. Returns: `ProjectDto`.
+- Errors: `input.invalid`, `project.not_found`. Screen: **Project Dashboard** header.
+
+### `project_resume`
+- Args: `project_id: string`. Returns: `void`.
+- Human-only. Un-pauses a paused project, resumes tasks blocked by the pause,
+  and retries deferred merges. Errors: `input.invalid` (project not paused),
+  `project.not_found`, `internal` (some tasks could not resume - message lists them).
+- Screen: **Project Dashboard** - paused banner with "Resume project" button.
+  Emits `project.resumed` (audit) and `task.transition` per resumed task.
+
+## Plan & stage commands
+
+### `plan_import`
+- Args: `project_id: string`, `draft: object` (PlanDraft, see `plan-schema.md`).
+- Returns: `ImportedPlanDto { plan_version_id, version, stages, phases, tasks, warnings }`.
+- Errors: `input.invalid` (schema/validation: missing exit criteria, missing
+  evidence requirement, cycle, dangling dep, bad ordinal), `project.not_found`.
+- Screen: **Spec Studio** / **Project Dashboard** - import dialog + plan tree
+  preview; show `warnings` (counts outside target ranges are warnings, not errors).
+  Emits `plan.imported`.
+
+### `plan_get`
+- Args: `id: string`. Returns: `PlanVersionDto { id, project_id, version, spec_hash, blueprint_hash, status, locked_at, locked_by, created_at }`.
+- Errors: `input.invalid`, `plan.not_found`. Screen: **Project Dashboard** header.
+
+### `plan_lock`
+- Args: `id: string`. Returns: `PlanVersionDto` (status `locked`).
+- Human-only. Supersedes the previous locked version and makes this current;
+  applies default budgets from settings. Errors: `plan.not_found`, `input.invalid`
+  (only drafts can be locked).
+- Screen: **Spec Studio** - "Lock plan" button with confirmation ("plan
+  definition becomes immutable"). Emits `plan.locked`.
+
+### `plan_tree`
+- Args: `id: string`. Returns: `PlanTreeDto { plan: PlanVersionDto, stages: StageTreeDto[] }`;
+  each stage has `phases: PhaseTreeDto[]`, each phase has `tasks: TaskDto[]`.
+  Criteria are JSON values (typed `{type: ...}` or free-text strings).
+- Errors: `input.invalid`, `plan.not_found`.
+- Screen: **Project Dashboard** - plan tree: stage status chip (`locked` /
+  `active` / `complete`), phase status chip, task rows with state, block
+  reason, rejection count, merge status. Needs entry/exit criteria list,
+  stage sign-off button, lock/active/complete indicators.
+
+### `stage_sign_off`
+- Args: `stage_id: string`, `signed_by?: string` (default `local-owner`).
+- Returns: `AdvanceReportDto { phases_completed, stages_completed, stages_activated }`.
+- Human-only. Records a `ManualHumanSignoff` and re-runs advancement. Errors:
+  `stage.not_found`, `input.invalid`. Emits `stage.signed_off` plus any
+  `stage.activated` / `stage.completed` / `phase.completed`.
+- Screen: **Project Dashboard** stage header - "Sign off stage" button when the
+  stage exit criteria include a manual signoff; show signed-by/time.
+
+## Task, lease, review & escalation commands
+
+### `task_list`
+- Args: `plan_id?: string`, `project_id?: string` (one is required; plan wins).
+- Returns: `TaskDto[]` ordered by plan/stage/phase/task ordinal. `TaskDto` fields:
+  `id, phase_id, ordinal, title, description, state, version, assigned_agent_id,
+  rejection_count, block_reason, resume_to, merge_status, merge_error, branch_name,
+  worktree_path, base_commit, head_commit, merge_commit, min_tier,
+  required_capabilities, required_evidence, lock_keys, touches_paths,
+  created_at, updated_at`.
+- Errors: `input.invalid` (bad/missing id).
+- Screen: **Task Board** - task cards/rows need: state chip (7 states), lease
+  countdown (from `lease_active`), assigned agent, rejection counter,
+  block-reason badge (with `resume_to`), merge-status icon, `merge_error` text
+  when `merge_status = 'failed'`, lock keys/paths chips. Empty state: "No tasks
+  yet - import and lock a plan."
+
+### `task_get`
+- Args: `id: string`. Returns: `TaskDto`. Errors: `task.not_found`, `input.invalid`.
+  Screen: **Task Board** task detail drawer.
+
+### `task_history`
+- Args: `task_id: string`. Returns: `TransitionDto[] { id, from_state, to_state, event, actor_type, actor_id, reason, ts }`, oldest first.
+- Errors: `input.invalid`. Screen: **Task Board** detail - transition timeline.
+
+### `task_force_release`
+- Args: `task_id: string`. Returns updated `TaskDto` (state `pending`).
+- Human-only. Releases lease + locks and closes the attempt (reason
+  `force_release`). Errors: `task.not_found`, `state.illegal_transition` (task
+  not in a leased state), `state.conflict`.
+- Screen: **Task Board** card menu - "Force release lease" with confirmation;
+  disabled when `lease_active` is null. Audited as human.
+
+### `task_resume`
+- Args: `task_id: string`. Returns updated `TaskDto`.
+- Human-only. Resumes a `blocked` task to `resume_to`. Errors: `task.not_found`,
+  `state.illegal_transition`.
+- Screen: **Task Board** blocked card - "Resume" button; disabled unless
+  `state = blocked` and `resume_to` is set. (Escalation-blocked tasks should use
+  `escalation_resolve` instead.)
+
+### `lease_active`
+- Args: `task_id: string`. Returns: `LeaseDto | null` where `LeaseDto { id,
+  task_id, agent_id, fencing_token, acquired_at, expires_at, renewals,
+  released_at, release_reason }`.
+- Errors: `input.invalid`. Screen: **Task Board** - lease countdown
+  (`expires_at - now`), renewal count (`renewals`), holder agent; show
+  "expired" state when the deadline passed but the sweeper has not run yet.
+
+### `evidence_list`
+- Args: `task_id: string`. Returns: `EvidenceDto[]` (latest attempt's evidence:
+  `id, task_id, attempt_id, agent_id, kind, payload_json, checksum_sha256,
+  created_at`). Note: this is the current evidence set the reviewer must inspect.
+- Errors: `input.invalid`. Screen: **Evidence Vault** / **Task Board** detail -
+  kind badge, payload preview, checksum short form, created time. Empty state:
+  "No evidence posted yet."
+
+### `review_queue`
+- Args: `plan_id?: string`. Returns: `TaskDto[]` in `in_review`.
+- Errors: `input.invalid`. Screen: **Task Board** "Needs review" lane / **Project
+  Dashboard** review counter; each item links to evidence list.
+
+### `escalation_list`
+- Args: none. Returns: `EscalationDto[] { id, task_id, level, status, created_at, resolved_at, resolution }`.
+- Screen: **Task Board** / **Project Dashboard** escalated tasks banner with
+  resolution status. Empty state: "No escalations."
+
+### `escalation_resolve`
+- Args: `escalation_id: string`, `action: "reset_counter" | "reassign" |
+  "amend_feedback" | "cancel_hold"`, `note?: string`. Returns updated `TaskDto`.
+- Human-only; all actions except `amend_feedback` resume the task. Errors:
+  `input.invalid`, `escalation.not_found`, `escalation.not_open`, `state.forbidden`.
+- Screen: **Task Board** escalation card - action menu + optional note field.
+
+### `merge_retry`
+- Args: `task_id: string`. Returns: `MergeOutcomeDto { merged, merge_commit, changed_files, conflict_files, message }`.
+- Human-only retry of a failed/pending merge on an approved task; on conflict
+  the task returns to `in_progress`. Errors: `task.not_found`,
+  `state.illegal_transition`, `project.paused`, `merge.failed`, `git.*`.
+- Screen: **Task Board** approved card with `merge_status = failed|pending` -
+  "Retry merge" button; show `merge_error` and conflict file list.
+
+### `git_task_diff`
+- Args: `task_id: string`. Returns: `TaskDiffDto { stat, diff, truncated }` (diff capped at 256 KiB).
+- Errors: `task.not_found`, `git.*`. Screen: **Task Board** detail - diff tab
+  with "truncated" notice.
+
+### `git_worktree_status`
+- Args: `task_id: string`. Returns: `WorktreeStatusDto { clean, entries, head }`.
+- Errors: `task.not_found`, `git.*`. Screen: **Task Board** detail - dirty
+  worktree indicator and entry list.
+
+## Cost commands
+
+### `budget_list`
+- Args: none. Returns: `BudgetDto[] { id, scope, scope_id, token_limit,
+  cost_limit_micro_usd, warn_threshold_pct, over_limit_action }`.
+- Screen: **Settings > Budgets** table. Empty state: "No budgets yet."
+
+### `budget_set`
+- Args: `input: BudgetInputDto { id?: string | null, scope: "task" | "stage" |
+  "project", scope_id: string, token_limit?: number | null,
+  cost_limit_micro_usd?: number | null, warn_threshold_pct?: number (default 80),
+  over_limit_action: "pause_task" | "pause_project" | "notify" }`. Upserts by
+  scope + scopeId; generated id when omitted. Returns `BudgetDto`.
+- Errors: `input.invalid` (bad scope/action/threshold). Human-only; audited.
+- Screen: **Settings > Budgets** and **Task Board** card menu ("Set task budget").
+  Money is integer micro-USD (1 USD = 1,000,000) - display with a divider, never floats.
+
+### `price_table_list`
+- Args: none. Returns: `PriceRowDto[] { provider, model,
+  input_micro_usd_per_mtok, output_micro_usd_per_mtok,
+  cached_input_micro_usd_per_mtok, effective_from }`.
+- Screen: **Settings > Budgets > Price table** (seeded ESTIMATES; mark as editable).
+
+### `price_table_set`
+- Args: `row: PriceRowDto`. Returns: `void`.
+- Errors: `input.invalid` (negative price). Human-only; audited. Screen:
+  **Settings > Budgets > Price table** row editor.
+
+### `report_usage`
+- Args: `input: UsageInputDto { project_id, task_id?, stage_id?, agent_id?,
+  provider, model, input_tokens, output_tokens, cached_tokens?, cost_micro_usd?,
+  source? }`. Returns `UsageOutcomeDto { usage_id, cost_micro_usd, warnings,
+  breaches, enforcement_errors }` (each alert: `budget_id, scope, scope_id,
+  threshold_pct, used_cost_micro_usd, cost_limit_micro_usd, action`).
+- Errors: `input.invalid`, `project.not_found`, `price.missing` (no price row
+  and no explicit cost).
+- **Deliberate Phase 2 addition** (also exposed as MCP tool `report_usage`) so
+  the cost guard is exercisable before real telemetry exists.
+- Screen: **Settings > Budgets** "Report usage" test panel; **Task Board** cost
+  meter. When `enforcement_errors` is non-empty show a red banner (the breach
+  stays owed and is retried on the next usage report or claim).
+
+### `cost_meters`
+- Args: none. Returns: `BudgetUsageDto[] { budget: BudgetDto, used_tokens, used_cost_micro_usd }`.
+- Screen: **Project Dashboard** / **Task Board** cost meters: progress bar
+  `used / limit` per budget, warn colour at `warn_threshold_pct`, red at 100%,
+  token and cost columns (cost formatted from micro-USD).
+
+## Agent commands
+
+### `agent_token_issue`
+- Args: `name, provider, model, tier ("worker" | "specialist" | "reviewer" |
+  "leader"), declared_capabilities?: string[]`. Returns: `IssuedTokenDto { agent:
+  AgentDto, token: string }`.
+- Human-only; plaintext token returned **once**, only its hash is stored.
+  Errors: `input.invalid`, `agent.name_taken`.
+- Screen: **Settings > Agents** - "Issue token" dialog; show the token in a
+  copyable field with a "shown once" warning. Emits `agent.token_issued`;
+  audit never contains the token.
+
+### `agent_token_revoke`
+- Args: `id: string`. Returns: `AgentDto` (status `revoked`). Human-only.
+  Errors: `input.invalid`, `agent.not_found`. Screen: **Settings > Agents** row
+  action with confirmation. Emits `agent.token_revoked`.
+
+### `agent_list`
+- Args: none. Returns: `AgentDto[] { id, name, provider, model, tier,
+  declared_capabilities, trust_state, status, last_seen_at, created_at }`.
+- Screen: **Settings > Agents** table; empty state: "No agents yet."
+
+## Phase 2 events (payload notes)
+
+| Kind | Entity | `data` fields | UI reaction |
+| :-- | :-- | :-- | :-- |
+| `project.created` | `project` | `{ name, slug }` | refresh projects |
+| `project.integration_initialized` | `project` | integration branch/worktree info | refresh project |
+| `plan.imported` | `plan_version` | `{ version, stages, phases, tasks, warnings }` | refresh plan tree |
+| `plan.locked` | `plan_version` | `{ projectId }` | refresh plan + tasks |
+| `stage.activated` / `stage.completed` / `phase.completed` | `stage` / `phase` | ids/ordinals | refresh plan tree |
+| `stage.signed_off` | `stage` | `{ signedBy }` | refresh plan tree |
+| `task.transition` | `task` | `{ from, to, event, version }` | refetch task, history, lease |
+| `task.lease_renewed` | `task` | `{ expiresAt, renewals }` | refetch lease countdown |
+| `task.merged` | `task` | `{ mergeCommit, changedFiles }` | refetch tasks; dependent tasks unlock |
+| `task.conflict` | `task` | `{ conflictFiles }` | show conflict warning on card |
+| `task.merge_failed` | `task` | `{ error }` | show retry-merge button + error |
+| `task.worktree_created` | `task` | `{ branch, path, baseCommit }` | show worktree/diff tabs |
+| `escalation.opened` | `task` | `{ escalationId, level, rejectionCount }` | alert + refresh escalations |
+| `budget.warning` | `budget` | `{ budgetId, scope, scopeId, thresholdPct, usedCostMicroUsd, costLimitMicroUsd }` | toast + refresh cost meters |
+| `budget.paused` | `task` / `project` | `{ action, budgetId, reason }` | paused banner, refresh tasks/project |
+| `agent.token_issued` / `agent.token_revoked` | `agent` | `{ name, tier }` | refresh agents (never the token) |
+| `recovery.inconsistent_tasks` | `hub:recovery` | `{ inconsistentTasks, orphanWorktrees, mergeRetries }` | warning banner on **Project Dashboard** / **Settings > Advanced** |
+| `mcp.status` | `hub:mcp` | `{ running, port, error? }` | **Settings > Agents > MCP server** indicator (see `mcp-dev.md`) |
+
+## Manual verification script (dev console)
+
+Run `NEXT_PUBLIC_HUB_DEV=1 bun run tauri dev` (or open `/dev/hub` with the dev
+page enabled) in a scratch git repository with at least one commit.
+
+1. Create a workspace (pick a root folder), then create a project pointing at
+   the scratch repo. The project appears with status `active` and an
+   integration branch.
+2. Paste the fixture plan (`src-tauri/hub/fixtures/plan-v1.json`) into the plan
+   box and click **Import plan**; the plan tree shows 2 stages with statuses
+   `locked`/`locked`. Click **Lock plan**; stage 1 becomes `active`, budgets
+   appear if default budget settings are set.
+3. Issue a `worker` token and a `reviewer` token in **Agents**; the plaintext is
+   shown once. (Use these tokens with an MCP client per `mcp-dev.md` to drive
+   claim/start/evidence/review, or call the MCP tools from Inspector.)
+4. After a worker claims a task, the **Tasks** table shows `claimed` and a live
+   lease countdown. Click **Force release**; the task returns to `pending`, the
+   lease disappears. Click **History** to see the `release` transition.
+5. With another worker claiming a task, report usage on that task in **Cost
+   meters** (set a small task budget first, e.g. 1,000,000 micro-USD, action
+   `pause_task`), report enough tokens to cross 100%: a warning event fires
+   once, the task becomes `blocked (budget)`, and the meter turns red. Click
+   **Resume** on the blocked task; it returns to `pending`.
+6. If a project budget with `pause_project` is breached, the project shows
+   `paused (budget)` and **Resume** un-pauses it and resumes blocked tasks.
+7. After an approval + merge failure, the task shows `merge_status = failed`
+   with `merge_error`; **Retry merge** retries and clears it.
+8. After three rejections the escalation appears in **Escalations**; click
+   **Reset counter** and the task resumes to `in_progress`.
+9. **Verify chain** shows `Chain OK`; **DB integrity check** shows OK (and any
+   inconsistent task ids); **Run recovery** reports zero findings on a clean
+   run.
+10. The **Audit log** ends with the matching `human`/`system`/`agent` rows.

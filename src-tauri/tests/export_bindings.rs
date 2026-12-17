@@ -3,10 +3,23 @@
 //! (or: cargo test -p hierarchy --test export_bindings)
 
 use hierarchy_lib::commands::WorkspaceDto;
+use hierarchy_lib::commands::agents::{AgentDto, IssuedTokenDto};
 use hierarchy_lib::commands::audit::{
     AuditFilterDto, AuditPageDto, AuditRecordDto, VerifyReportDto,
 };
-use hierarchy_lib::commands::system::IntegrityReportDto;
+use hierarchy_lib::commands::cost::{
+    BudgetAlertDto, BudgetDto, BudgetEnforcementErrorDto, BudgetInputDto, BudgetUsageDto,
+    PriceRowDto, UsageInputDto, UsageOutcomeDto,
+};
+use hierarchy_lib::commands::plan::{
+    AdvanceReportDto, ImportedPlanDto, PhaseTreeDto, PlanTreeDto, PlanVersionDto, StageTreeDto,
+};
+use hierarchy_lib::commands::project::ProjectDto;
+use hierarchy_lib::commands::system::{IntegrityReportDto, RecoveryReportDto};
+use hierarchy_lib::commands::task::{
+    EscalationDto, EvidenceDto, LeaseDto, MergeOutcomeDto, TaskDiffDto, TaskDto, TransitionDto,
+    WorktreeStatusDto,
+};
 use ts_rs::{Config, TS};
 
 #[test]
@@ -23,4 +36,30 @@ fn export_bindings() {
     AuditPageDto::export_all(&cfg).unwrap();
     VerifyReportDto::export_all(&cfg).unwrap();
     IntegrityReportDto::export_all(&cfg).unwrap();
+    RecoveryReportDto::export_all(&cfg).unwrap();
+    ProjectDto::export_all(&cfg).unwrap();
+    PlanVersionDto::export_all(&cfg).unwrap();
+    ImportedPlanDto::export_all(&cfg).unwrap();
+    PlanTreeDto::export_all(&cfg).unwrap();
+    StageTreeDto::export_all(&cfg).unwrap();
+    PhaseTreeDto::export_all(&cfg).unwrap();
+    AdvanceReportDto::export_all(&cfg).unwrap();
+    TaskDto::export_all(&cfg).unwrap();
+    TransitionDto::export_all(&cfg).unwrap();
+    LeaseDto::export_all(&cfg).unwrap();
+    EvidenceDto::export_all(&cfg).unwrap();
+    EscalationDto::export_all(&cfg).unwrap();
+    TaskDiffDto::export_all(&cfg).unwrap();
+    WorktreeStatusDto::export_all(&cfg).unwrap();
+    MergeOutcomeDto::export_all(&cfg).unwrap();
+    BudgetDto::export_all(&cfg).unwrap();
+    BudgetInputDto::export_all(&cfg).unwrap();
+    BudgetAlertDto::export_all(&cfg).unwrap();
+    BudgetEnforcementErrorDto::export_all(&cfg).unwrap();
+    BudgetUsageDto::export_all(&cfg).unwrap();
+    PriceRowDto::export_all(&cfg).unwrap();
+    UsageInputDto::export_all(&cfg).unwrap();
+    UsageOutcomeDto::export_all(&cfg).unwrap();
+    AgentDto::export_all(&cfg).unwrap();
+    IssuedTokenDto::export_all(&cfg).unwrap();
 }

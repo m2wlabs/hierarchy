@@ -68,6 +68,11 @@ pub fn price_table_list(conn: &Connection) -> HubResult<Vec<PriceRow>> {
 }
 
 /// Add a price row effective now (human action).
+/// All price rows (hub-level wrapper around [`price_table_list`]).
+pub fn price_table_rows(hub: &Hub) -> HubResult<Vec<PriceRow>> {
+    hub.db().read(price_table_list)
+}
+
 pub fn price_table_set(hub: &Hub, price: PriceRow) -> HubResult<()> {
     if price.input_micro_usd_per_mtok < 0 || price.output_micro_usd_per_mtok < 0 {
         return Err(HubError::InvalidInput {

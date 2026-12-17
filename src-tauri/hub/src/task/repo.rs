@@ -326,6 +326,64 @@ fn task_from_row(row: &Row<'_>) -> rusqlite::Result<Task> {
     })
 }
 
+/// One row of the append-only transition history.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TransitionRow {
+    pub id: i64,
+    pub from_state: String,
+    pub to_state: String,
+    pub event: String,
+    pub actor_type: String,
+    pub actor_id: Option<String>,
+    pub reason: Option<String>,
+    pub ts: i64,
+}
+
+/// Transition history of a task, oldest first.
+pub fn transitions(conn: &Connection, task_id: TaskId) -> HubResult<Vec<TransitionRow>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, from_state, to_state, event, actor_type, actor_id, reason, ts
+         FROM task_transitions WHERE task_id = ?1 ORDER BY id",
+    )?;
+    let rows = stmt
+        .query_map([task_id.to_string()], |row| {
+            Ok(TransitionRow {
+                id: row.get(0)?,
+                from_state: row.get(1)?,
+                to_state: row.get(2)?,
+                event: row.get(3)?,
+                actor_type: row.get(4)?,
+                actor_id: row.get(5)?,
+                reason: row.get(6)?,
+                ts: row.get(7)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+/// All tasks of a project (across its plan versions), ordered by plan/stage/
+/// phase/task ordinal.
+pub fn list_by_project(conn: &Connection, project_id: ProjectId) -> HubResult<Vec<Task>> {
+    let sql = "SELECT t.id, t.phase_id, t.ordinal, t.title, t.description, t.state, t.version,
+                t.assigned_agent_id, t.rejection_count, t.block_reason, t.resume_to,
+                t.merge_status, t.branch_name, t.worktree_path, t.base_commit, t.head_commit,
+                t.merge_commit, t.min_tier, t.required_capabilities_json,
+                t.required_evidence_json, t.lock_keys_json, t.touches_paths_json,
+                t.created_at, t.updated_at, t.merge_error
+         FROM tasks t
+         JOIN phases ph ON ph.id = t.phase_id
+         JOIN stages s ON s.id = ph.stage_id
+         JOIN plan_versions pv ON pv.id = s.plan_version_id
+         WHERE pv.project_id = ?1
+         ORDER BY pv.version, s.ordinal, ph.ordinal, t.ordinal";
+    let mut stmt = conn.prepare(sql)?;
+    let rows = stmt
+        .query_map([project_id.to_string()], task_from_row)?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
 fn parse_uuid<T>(raw: String, column: usize) -> rusqlite::Result<T>
 where
     T: std::str::FromStr<Err = uuid::Error>,
