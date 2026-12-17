@@ -442,7 +442,17 @@ async fn dispatch(hub: &Hub, authed: &AuthedAgent, tool: &str, args: Value) -> H
             let tasks = crate::locks::available_tasks(hub, plan_id, Some(actor))?;
             Ok(json!({
                 "plan_id": plan_id.to_string(),
-                "tasks": tasks.iter().map(task_summary).collect::<Vec<_>>(),
+                // Compact list: the agent calls get_task_context for evidence,
+                // resource and worktree details of a chosen task.
+                "tasks": tasks
+                    .iter()
+                    .map(|task| json!({
+                        "id": task.id.to_string(),
+                        "title": task.title,
+                        "state": "pending",
+                        "version": task.version,
+                    }))
+                    .collect::<Vec<_>>(),
             }))
         }
         "get_task_context" => {

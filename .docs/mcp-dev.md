@@ -87,7 +87,7 @@ payload `{ "tool", "ok" }`; mutating services add their own audit rows.
 | :-- | :-- | :-- |
 | `register_agent` | none | Returns the authenticated agent record. **Deviation:** the spec's MCP `register_agent` cannot issue tokens over an unauthenticated channel; tokens are human-issued only. Calling this tool authenticates and returns the caller. |
 | `get_project_state` | `project_id` | Project, active plan summary, stages/phases with status, task counts. |
-| `get_available_tasks` | `plan_id` or `project_id` | Tasks this agent may claim now (dependencies approved + merged, active project, uncontended locks, tier and declared capabilities, budget preflight). |
+| `get_available_tasks` | `plan_id` or `project_id` | Compact list `{ id, title, state, version }` of tasks this agent may claim now (dependencies approved + merged, active project, uncontended locks, tier and declared capabilities). Call `get_task_context` for full details. |
 | `get_task_context` | `task_id` | Task definition, dependency states, latest attempt diagnostics, evidence, rejection feedback, worktree path, lessons (empty in Phase 2). |
 | `claim_task` | `task_id`, optional `expected_version` | **Claims and starts** the task in one call (the tool list has no `start_task`): grants a lease + fencing token and creates the worktree. If `start` fails, the claim is released with reason `start_failed`. Returns `{ task, lease }`. |
 | `renew_task_lock` | `task_id`, `fencing_token` | Extends the lease and its resource/path locks. Bounded by `agents.lease_max_renewals`; audited. |

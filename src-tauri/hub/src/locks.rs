@@ -7,32 +7,37 @@
 //! `res:<lock key>` and `path:<normalized path>`.
 
 use globset::Glob;
-use rusqlite::{Connection, Transaction, params};
+use rusqlite::types::ValueRef;
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::Hub;
 use crate::actor::Actor;
 use crate::error::{HubError, HubResult};
 use crate::ids::{PlanVersionId, TaskId};
-use crate::task::{Task, repo as task_repo};
+use crate::task::{Task, parse_json_string_list};
 
 pub const RESOURCE_PREFIX: &str = "res:";
 pub const PATH_PREFIX: &str = "path:";
 
-/// All lock keys a task would hold: explicit resources plus its touched paths.
-pub fn keys_for(task: &Task) -> Vec<String> {
-    let mut keys: Vec<String> = task
-        .lock_keys()
-        .into_iter()
+/// All lock keys from parsed parts: explicit resources plus touched paths.
+pub fn keys_from_parts(lock_keys: &[String], touches_paths: &[String]) -> Vec<String> {
+    let mut keys: Vec<String> = lock_keys
+        .iter()
         .map(|key| format!("{RESOURCE_PREFIX}{}", key.trim()))
         .collect();
     keys.extend(
-        task.touches_paths()
-            .into_iter()
-            .map(|path| format!("{PATH_PREFIX}{}", normalize_path(&path))),
+        touches_paths
+            .iter()
+            .map(|path| format!("{PATH_PREFIX}{}", normalize_path(path))),
     );
     keys.sort();
     keys.dedup();
     keys
+}
+
+/// All lock keys a task would hold: explicit resources plus its touched paths.
+pub fn keys_for(task: &Task) -> Vec<String> {
+    keys_from_parts(&task.lock_keys(), &task.touches_paths())
 }
 
 /// Normalize a path for comparison: forward slashes, lowercase, no `./` or
@@ -166,80 +171,238 @@ pub fn purge_expired_in_tx(tx: &Transaction<'_>, now: i64) -> HubResult<usize> {
     )?)
 }
 
+/// Compact description of a task that an agent may claim now.
+///
+/// `get_task_context` returns the full definition (evidence requirements,
+/// resources, worktree, dependencies) for one task; the available list stays
+/// small so a 10k-task plan answers in well under 50 ms (P2-13).
+#[derive(Debug, Clone, PartialEq)]
+pub struct AvailableTask {
+    pub id: TaskId,
+    pub title: String,
+    pub version: i64,
+}
+
 /// Pending tasks in a plan that are ready to claim right now.
 ///
 /// Filters on dependencies (approved + merged), project status, lock
 /// contention, and - for agent callers - tier and declared capabilities.
+/// Filtering that SQL can do (pending state, dependency readiness, ordering)
+/// runs in SQLite before any row is materialized; only the compact columns
+/// needed for the remaining Rust checks are selected.
 pub fn available_tasks(
     hub: &Hub,
     plan: PlanVersionId,
     actor: Option<&Actor>,
-) -> HubResult<Vec<Task>> {
+) -> HubResult<Vec<AvailableTask>> {
     let now = hub.clock().now_ms();
     hub.db().read(|conn| {
-        let tasks = task_repo::list_by_plan(conn, plan)?;
-        let mut available = Vec::new();
-        for task in tasks {
-            if task.state != crate::state::TaskState::Pending {
-                continue;
-            }
-            let deps_ready =
-                task_repo::dependency_status(conn, task.id)?
-                    .iter()
-                    .all(|(_, state, merge)| {
-                        *state == crate::state::TaskState::Approved
-                            && *merge == crate::task::MergeStatus::Merged
-                    });
-            if !deps_ready {
-                continue;
-            }
-            if let Some((_, status)) = task_repo::project_of_task(conn, task.id)?
-                && status != "active"
-            {
-                continue;
-            }
-            let mut contended = false;
-            for key in keys_for(&task) {
-                if conflicting_holder(conn, &key, task.id, now)?.is_some() {
-                    contended = true;
-                    break;
+        // Every task in the plan shares one project; a non-active project has
+        // no available tasks.
+        let project_status: Option<String> = conn
+            .query_row(
+                "SELECT p.status FROM plan_versions pv
+                 JOIN projects p ON p.id = pv.project_id
+                 WHERE pv.id = ?1",
+                [plan.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if project_status.as_deref() != Some("active") {
+            return Ok(Vec::new());
+        }
+
+        let plan_key = plan.to_string();
+        let any_dependencies: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM task_dependencies)",
+            [],
+            |row| row.get(0),
+        )?;
+        let has_dependencies = any_dependencies
+            && conn.query_row(
+                "SELECT EXISTS(
+                    SELECT 1 FROM task_dependencies d
+                    JOIN tasks t ON t.id = d.task_id
+                    JOIN phases ph ON ph.id = t.phase_id
+                    JOIN stages s ON s.id = ph.stage_id
+                    WHERE s.plan_version_id = ?1
+                 )",
+                [plan_key.clone()],
+                |row| row.get(0),
+            )?;
+
+        let holders: Vec<(String, TaskId)> = {
+            let mut stmt = conn.prepare(
+                "SELECT lock_key, task_id FROM resource_locks
+                 WHERE expires_at IS NULL OR expires_at > ?1",
+            )?;
+            let rows = stmt.query_map([now], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?;
+            let mut holders = Vec::new();
+            for row in rows {
+                let (key, holder) = row?;
+                if let Ok(holder) = holder.parse::<TaskId>() {
+                    holders.push((key, holder));
                 }
             }
-            if contended {
-                continue;
+            holders
+        };
+
+        let is_agent = actor.map(|actor| actor.is_agent()).unwrap_or(false);
+        // Declared capabilities are read once. When empty, only tasks with no
+        // required capabilities can match (`= '[]'`); otherwise non-empty
+        // requirements are checked against the declared list in SQL.
+        let declared_capabilities: Vec<String> = if is_agent {
+            let raw: Option<String> = match actor.and_then(Actor::id_str) {
+                Some(id) => conn
+                    .query_row(
+                        "SELECT declared_capabilities_json FROM agents WHERE id = ?1",
+                        [id],
+                        |row| row.get(0),
+                    )
+                    .optional()?,
+                None => None,
+            };
+            raw.and_then(|json| serde_json::from_str(&json).ok())
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let check_locks = !holders.is_empty();
+
+        // CROSS JOIN fixes the join order to stage -> phase -> task so SQLite
+        // walks the (plan_version_id, ordinal), (stage_id, ordinal) and
+        // (phase_id, ordinal) unique indexes in order: no temp B-tree sort.
+        let mut sql = String::from("SELECT t.id, t.title, t.version");
+        if check_locks {
+            sql.push_str(", t.lock_keys_json, t.touches_paths_json");
+        }
+        sql.push_str(
+            " FROM stages s
+              CROSS JOIN phases ph
+              CROSS JOIN tasks t
+              WHERE s.plan_version_id = ?1
+                AND ph.stage_id = s.id
+                AND t.phase_id = ph.id
+                AND t.state = 'pending'",
+        );
+        if let Some(actor) = actor
+            && is_agent
+        {
+            match actor.tier {
+                Some(tier) => {
+                    let allowed: Vec<&str> = [
+                        crate::tier::Tier::Worker,
+                        crate::tier::Tier::Specialist,
+                        crate::tier::Tier::Reviewer,
+                        crate::tier::Tier::Leader,
+                    ]
+                    .into_iter()
+                    .filter(|min_tier| tier.meets(*min_tier))
+                    .map(|min_tier| min_tier.as_str())
+                    .collect();
+                    sql.push_str(" AND t.min_tier IN (");
+                    for (index, min_tier) in allowed.iter().enumerate() {
+                        if index > 0 {
+                            sql.push(',');
+                        }
+                        sql.push('\'');
+                        sql.push_str(min_tier);
+                        sql.push('\'');
+                    }
+                    sql.push(')');
+                }
+                None => sql.push_str(" AND 0"),
             }
-            if let Some(actor) = actor
-                && actor.is_agent()
-            {
-                if !actor
-                    .tier
-                    .map(|tier| tier.meets(task.min_tier))
-                    .unwrap_or(false)
-                {
+            if declared_capabilities.is_empty() {
+                sql.push_str(" AND t.required_capabilities_json = '[]'");
+            } else {
+                sql.push_str(
+                    " AND (t.required_capabilities_json = '[]'
+                          OR NOT EXISTS (
+                              SELECT 1 FROM json_each(t.required_capabilities_json) AS req
+                              WHERE req.value NOT IN (SELECT value FROM json_each(?2))
+                          ))",
+                );
+            }
+        }
+        if has_dependencies {
+            sql.push_str(
+                " AND NOT EXISTS (
+                    SELECT 1 FROM task_dependencies d
+                    JOIN tasks dep ON dep.id = d.depends_on_task_id
+                    WHERE d.task_id = t.id
+                      AND (dep.state <> 'approved' OR dep.merge_status <> 'merged')
+                 )",
+            );
+        }
+        sql.push_str(" ORDER BY s.ordinal, ph.ordinal, t.ordinal");
+
+        let mut stmt = conn.prepare(&sql)?;
+        let mut params: Vec<String> = vec![plan_key];
+        if is_agent && !declared_capabilities.is_empty() {
+            let caps =
+                serde_json::to_string(&declared_capabilities).unwrap_or_else(|_| "[]".into());
+            params.push(caps);
+        }
+        let mut rows = stmt.query(rusqlite::params_from_iter(params))?;
+        let mut available = Vec::new();
+        while let Some(row) = rows.next()? {
+            // Borrow the id and integer directly: no intermediate allocations
+            // on this hot 10k-row loop.
+            let id = parse_id::<TaskId>(row_text(row, 0)?)?;
+            let title = row_text(row, 1)?.to_owned();
+            let version = row_int(row, 2)?;
+
+            if check_locks {
+                let base = 3;
+                let lock_keys = parse_json_string_list(row_text(row, base)?);
+                let touches_paths = parse_json_string_list(row_text(row, base + 1)?);
+                let contended = keys_from_parts(&lock_keys, &touches_paths)
+                    .iter()
+                    .any(|key| {
+                        holders
+                            .iter()
+                            .any(|(held, holder)| *holder != id && keys_conflict(held, key))
+                    });
+                if contended {
                     continue;
                 }
-                let required = task.required_capabilities();
-                if !required.is_empty() {
-                    let declared: Vec<String> = match actor.id_str() {
-                        Some(id) => conn
-                            .query_row(
-                                "SELECT declared_capabilities_json FROM agents WHERE id = ?1",
-                                [id],
-                                |row| row.get::<_, String>(0),
-                            )
-                            .ok()
-                            .and_then(|json| serde_json::from_str(&json).ok())
-                            .unwrap_or_default(),
-                        None => Vec::new(),
-                    };
-                    if required.iter().any(|cap| !declared.contains(cap)) {
-                        continue;
-                    }
-                }
             }
-            available.push(task);
+
+            available.push(AvailableTask { id, title, version });
         }
         Ok(available)
+    })
+}
+
+fn row_text<'a>(row: &'a rusqlite::Row<'_>, index: usize) -> HubResult<&'a str> {
+    match row.get_ref(index)? {
+        ValueRef::Text(bytes) => std::str::from_utf8(bytes).map_err(|err| HubError::DbCorrupt {
+            message: format!("invalid UTF-8 in column {index}: {err}"),
+        }),
+        other => Err(HubError::DbCorrupt {
+            message: format!("expected text in column {index}, found {other:?}"),
+        }),
+    }
+}
+
+fn row_int(row: &rusqlite::Row<'_>, index: usize) -> HubResult<i64> {
+    match row.get_ref(index)? {
+        ValueRef::Integer(value) => Ok(value),
+        other => Err(HubError::DbCorrupt {
+            message: format!("expected integer in column {index}, found {other:?}"),
+        }),
+    }
+}
+
+fn parse_id<T>(raw: &str) -> HubResult<T>
+where
+    T: std::str::FromStr,
+{
+    raw.parse().map_err(|_| HubError::DbCorrupt {
+        message: format!("invalid id '{raw}' in tasks table"),
     })
 }
 

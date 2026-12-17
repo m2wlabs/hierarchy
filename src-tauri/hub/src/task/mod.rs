@@ -73,20 +73,31 @@ pub struct Task {
     pub updated_at: i64,
 }
 
+/// Parse a JSON string array; the overwhelmingly common empty array is fast-pathed.
+pub(crate) fn parse_json_string_list(json: &str) -> Vec<String> {
+    if json == "[]" {
+        return Vec::new();
+    }
+    serde_json::from_str(json).unwrap_or_default()
+}
+
 impl Task {
     pub fn required_capabilities(&self) -> Vec<String> {
-        serde_json::from_str(&self.required_capabilities_json).unwrap_or_default()
+        parse_json_string_list(&self.required_capabilities_json)
     }
 
     pub fn required_evidence(&self) -> Vec<crate::plan::model::EvidenceRequirement> {
+        if self.required_evidence_json == "[]" {
+            return Vec::new();
+        }
         serde_json::from_str(&self.required_evidence_json).unwrap_or_default()
     }
 
     pub fn lock_keys(&self) -> Vec<String> {
-        serde_json::from_str(&self.lock_keys_json).unwrap_or_default()
+        parse_json_string_list(&self.lock_keys_json)
     }
 
     pub fn touches_paths(&self) -> Vec<String> {
-        serde_json::from_str(&self.touches_paths_json).unwrap_or_default()
+        parse_json_string_list(&self.touches_paths_json)
     }
 }

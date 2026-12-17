@@ -7,6 +7,40 @@ use std::str::FromStr;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use uuid::Uuid;
 
+/// Parse the canonical `8-4-4-4-12` hyphenated UUID form.
+///
+/// Returns `None` for any other shape so [`FromStr`] can fall back to the
+/// generic parser (braces, URN, simple form, or an error).
+fn parse_canonical_uuid(s: &str) -> Option<Uuid> {
+    let bytes = s.as_bytes();
+    if bytes.len() != 36 {
+        return None;
+    }
+    let hex = |c: u8| -> Option<u8> {
+        match c {
+            b'0'..=b'9' => Some(c - b'0'),
+            b'a'..=b'f' => Some(c - b'a' + 10),
+            b'A'..=b'F' => Some(c - b'A' + 10),
+            _ => None,
+        }
+    };
+    let mut out = [0u8; 16];
+    let mut src = 0usize;
+    for (index, slot) in out.iter_mut().enumerate() {
+        if matches!(index, 4 | 6 | 8 | 10) {
+            if bytes[src] != b'-' {
+                return None;
+            }
+            src += 1;
+        }
+        let high = hex(bytes[src])?;
+        let low = hex(bytes[src + 1])?;
+        *slot = (high << 4) | low;
+        src += 2;
+    }
+    Some(Uuid::from_bytes(out))
+}
+
 macro_rules! id_newtype {
     ($(#[$meta:meta])* $name:ident) => {
         $(#[$meta])*
@@ -48,6 +82,11 @@ macro_rules! id_newtype {
             type Err = uuid::Error;
 
             fn from_str(s: &str) -> Result<Self, Self::Err> {
+                // Ids are stored as canonical 36-char UUIDs; the fast path avoids
+                // the generic parser on hot row-mapping loops.
+                if let Some(uuid) = parse_canonical_uuid(s) {
+                    return Ok(Self(uuid));
+                }
                 Ok(Self(Uuid::from_str(s)?))
             }
         }

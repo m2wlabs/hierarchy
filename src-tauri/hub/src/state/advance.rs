@@ -39,28 +39,29 @@ pub fn advance_in_tx(
     let mut report = AdvanceReport::default();
 
     // 1. Complete phases whose tasks are all approved and merged.
-    let phases: Vec<(String, String)> = {
+    // One grouped query instead of one count per phase: stage advancement runs
+    // inside every transition transaction, and a 10k-task plan has many phases.
+    let phases: Vec<(String, String, i64, i64)> = {
         let mut stmt = tx.prepare(
-            "SELECT ph.id, ph.status FROM phases ph
+            "SELECT ph.id, ph.status, count(t.id),
+                    coalesce(sum(CASE WHEN t.state = 'approved' AND t.merge_status = 'merged' THEN 1 ELSE 0 END), 0)
+             FROM phases ph
              JOIN stages s ON s.id = ph.stage_id
+             LEFT JOIN tasks t ON t.phase_id = ph.id
              WHERE s.plan_version_id = ?1
+             GROUP BY ph.id
              ORDER BY s.ordinal, ph.ordinal",
         )?;
-        stmt.query_map([plan.to_string()], |row| Ok((row.get(0)?, row.get(1)?)))?
-            .collect::<Result<Vec<_>, _>>()?
+        stmt.query_map([plan.to_string()], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?
     };
 
-    for (phase_id, status) in phases {
+    for (phase_id, status, total, done) in phases {
         if status == "complete" {
             continue;
         }
-        let (total, done): (i64, i64) = tx.query_row(
-            "SELECT count(*),
-                    coalesce(sum(CASE WHEN state = 'approved' AND merge_status = 'merged' THEN 1 ELSE 0 END), 0)
-             FROM tasks WHERE phase_id = ?1",
-            [&phase_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )?;
         if total > 0 && done == total {
             tx.execute(
                 "UPDATE phases SET status = 'complete' WHERE id = ?1",

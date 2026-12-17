@@ -498,3 +498,46 @@ to the owner instead of being decided here.
   escalations, cost meters, usage report, budget entry, agent tokens and
   recovery. Product screens are untouched; `ui-contract.md` carries the full
   Phase 2 command/event contract and a manual verification script.
+
+## P2-13 Hardening, performance and docs
+
+- **Failure injection** (`hub/tests/hardening.rs`, `hub/tests/git_missing.rs`):
+  - kill mid-merge: simulated by dropping the Hub after `git merge` succeeds
+    but before `merge_ok` is recorded; a new Hub plus `lease::recover` records
+    the existing merge commit exactly once, unlocks the dependent task and
+    leaves the user checkout untouched;
+  - DB busy: a second connection holds `BEGIN IMMEDIATE`; WAL reads still
+    succeed, a write waits the 5 s busy timeout and returns retryable
+    `db.locked`, and the same write succeeds after the lock is released;
+  - keychain denied: a store that refuses reads and writes returns
+    `keychain.unavailable` (not retryable) for both missing and existing
+    databases and records zero write attempts;
+  - git missing: a separate single-test binary runs with `git` removed from
+    `PATH` and asserts the stable `git.unavailable` error instead of a panic.
+- **Performance test** (`ten_thousand_tasks_import_and_available_tasks_under_50ms_during_merge`):
+  imports and locks 1 stage / 100 phases x 100 tasks (10,000 pending tasks),
+  checks `get_available_tasks` < 50 ms for anonymous and worker callers, then
+  runs a real merge of task 0 in another thread and checks calls made while
+  the merge is in flight are also < 50 ms. A warm-up call excludes first-touch
+  process page faults; every timed call is asserted < 50 ms. The merge runs git
+  outside the DB lock.
+- **`get_available_tasks` is a compact list**: `locks::available_tasks`
+  returns `{ id, title, version }`; tier filtering, capability matching and
+  dependency/lock filtering happen in SQL (capabilities use `'[]'` fast path
+  or `json_each`, locks are only checked when an active holder exists). The
+  SQL uses `CROSS JOIN` stage -> phase -> task so SQLite walks the ordered
+  unique indexes without a temp B-tree, reads id/integer columns by reference,
+  uses a stack-only canonical UUID parser and a `"[]"` JSON fast path. The MCP
+  tool emits `{ id, title, state: "pending", version }`; agents call
+  `get_task_context` for details. Documented in `mcp-dev.md`.
+- **Stage advancement cost**: `state::advance::advance_in_tx` uses one grouped
+  query for phase completion instead of one count query per phase. On a
+  10k-task/100-phase plan every transition and merge writes far fewer queries,
+  which shortens the DB write transaction that an in-flight merge holds.
+- **Single `Mutex<Connection>` kept.** Merge/git work runs outside the DB lock,
+  and the 10k-task reads stay under the 50 ms budget while a merge is in
+  flight, so the simpler single-writer/serialized-reader model is retained for
+  Phase 2. Revisit only if plan sizes or UI concurrency make it insufficient.
+- **Non-Windows gap:** all checks ran on Windows (primary target). The Linux
+  Secret Service and macOS Keychain backends, and non-Windows `PATH` removal in
+  the git-missing test, were not exercised on this machine.

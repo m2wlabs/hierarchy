@@ -222,6 +222,70 @@ fn contended_locks_block_claims_and_hide_tasks() {
 }
 
 #[test]
+fn available_tasks_filters_agent_tier_and_capabilities() {
+    let fx = setup();
+    let project_id: ProjectId = fx
+        .hub
+        .db()
+        .read(|conn| {
+            let raw: String =
+                conn.query_row("SELECT id FROM projects LIMIT 1", [], |row| row.get(0))?;
+            Ok(raw.parse::<ProjectId>().unwrap())
+        })
+        .unwrap();
+    let mut rust = task_draft("rust");
+    rust.min_tier = Tier::Specialist;
+    rust.required_capabilities = vec!["rust".into()];
+    let plain = task_draft("plain");
+    let draft = PlanDraft {
+        schema_version: 1,
+        spec_hash: None,
+        blueprint_hash: None,
+        stages: vec![StageDraft {
+            name: "Stage".into(),
+            description: None,
+            entry_criteria: vec![Criterion::Text("go".into())],
+            exit_criteria: vec![Criterion::Text("done".into())],
+            phases: vec![PhaseDraft {
+                name: "Phase".into(),
+                description: None,
+                tasks: vec![rust, plain],
+            }],
+        }],
+    };
+    let imported = plan::import(&fx.hub, project_id, draft).unwrap();
+    plan::lock(&fx.hub, imported.plan_version_id, "owner").unwrap();
+
+    // The fixture worker declares no capabilities and only meets worker tier.
+    let titles: Vec<String> = available_tasks(&fx.hub, imported.plan_version_id, Some(&fx.worker))
+        .unwrap()
+        .into_iter()
+        .map(|task| task.title)
+        .collect();
+    assert_eq!(titles, vec!["Task plain"]);
+
+    let rust_agent_id = AgentId::new();
+    fx.hub
+        .db()
+        .write(|tx| {
+            tx.execute(
+                "INSERT INTO agents (id, name, provider, model, tier, declared_capabilities_json, created_at)
+                 VALUES (?1, ?1, 'test', 'test', 'specialist', '[\"rust\"]', 0)",
+                [rust_agent_id.to_string()],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let rust_agent = Actor::agent(rust_agent_id.to_string(), Tier::Specialist);
+    let titles: Vec<String> = available_tasks(&fx.hub, imported.plan_version_id, Some(&rust_agent))
+        .unwrap()
+        .into_iter()
+        .map(|task| task.title)
+        .collect();
+    assert_eq!(titles, vec!["Task rust", "Task plain"]);
+}
+
+#[test]
 fn releasing_a_task_frees_its_locks() {
     let fx = setup();
     let a = task(&fx, "Task a");
