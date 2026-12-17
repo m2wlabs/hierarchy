@@ -275,6 +275,9 @@ to the owner instead of being decided here.
   a new attempt number.
 - Startup recovery reports orphan worktrees and tasks whose stored state does
   not match their latest transition. It never deletes or "fixes" anything.
+  Findings are also published as a `recovery.inconsistent_tasks` event for the
+  UI and included in `db_integrity_check` (`inconsistent_tasks`, and `ok` is
+  false when any exist) (review round B9).
 - **Pausing a leased task** (`budget_pause`, `project_pause`, `hold` from
   `claimed`, `in_progress` or `evidence_posted`) releases its lease and locks,
   closes the attempt with `end_reason = 'paused'` (uncommitted work is saved as
@@ -299,8 +302,12 @@ to the owner instead of being decided here.
 - Integration worktree: `<app_data_dir>/worktrees/<project>/_integration`;
   task worktrees: `<app_data_dir>/worktrees/<project>/task-<task id>`.
 - A task worktree is created at `start` (not claim), and only when the project
-  has a repository: plan-only projects (tests) skip it. Fencing is pre-checked
-  before any git work and re-checked inside the transaction.
+  has a repository: plan-only projects (tests) skip it. Fencing *and* the
+  `claimed` state are pre-checked before any git work and re-checked inside the
+  transaction, so a second `start` never touches git. `worktree_create` is
+  strictly idempotent for a live worktree (no git command, no duplicate audit
+  row). If the transaction fails after the worktree was created, the error is
+  logged with the task id and recovery reports the orphan (review round B8).
 - Removal canonicalizes the path and refuses anything outside the worktree
   root before deleting. Branch refs are always kept.
 
@@ -409,6 +416,12 @@ to the owner instead of being decided here.
   `budget.enforced`.
 - Claim preflight rejects with `project.paused` or `budget.exhausted` before a
   lease is granted.
+- **Paused projects do not merge** (review round B9): tasks already `approved`
+  stay `approved` with `merge_status = 'pending'` (merges cannot be blocked by a
+  project pause), and `merge_task` returns `project.paused` until the project is
+  resumed. `project_resume` retries all pending or failed merges of the project
+  after resuming it. Pausing a project blocks every non-`approved`, non-`blocked`
+  task; approved tasks wait for the merge gate.
 - Workspace-level default budgets are created when a plan is locked from
   `budgets.default_{task,stage,project}_cost_micro_usd`,
   `budgets.default_warn_threshold_pct` and `budgets.default_over_limit_action`.

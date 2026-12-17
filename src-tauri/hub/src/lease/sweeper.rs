@@ -229,23 +229,23 @@ pub fn recover(hub: &Hub) -> HubResult<RecoveryReport> {
     let now = hub.clock().now_ms();
     let expired = sweep(hub, now)?;
     let orphan_worktrees = orphan_worktrees(hub)?;
-    let inconsistent_tasks = hub.db().read(|conn| {
-        let mut stmt = conn.prepare(
-            "SELECT t.id FROM tasks t
-             WHERE EXISTS (SELECT 1 FROM task_transitions tr WHERE tr.task_id = t.id)
-               AND NOT EXISTS (
-                SELECT 1 FROM task_transitions tr
-                WHERE tr.id = (SELECT max(id) FROM task_transitions WHERE task_id = t.id)
-                  AND tr.to_state = t.state
-             )",
-        )?;
-        let rows = stmt
-            .query_map([], |row| row.get::<_, String>(0))?
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(rows)
-    })?;
+    let inconsistent_tasks = hub.db().read(crate::task::repo::inconsistent_tasks)?;
+    let merge_retries = crate::git::merge::retry_pending_merges(hub, None);
 
-    let merge_retries = retry_pending_merges(hub);
+    // Recovery findings are reported to the UI (best-effort event) and kept in
+    // the returned report; nothing is silently fixed.
+    if !inconsistent_tasks.is_empty() || !orphan_worktrees.is_empty() {
+        hub.events().publish(crate::events::HubEvent::new(
+            hub.clock().now_ms(),
+            "recovery.inconsistent_tasks",
+            crate::events::EntityRef::new("hub", "recovery"),
+            json!({
+                "inconsistentTasks": inconsistent_tasks,
+                "orphanWorktrees": orphan_worktrees,
+                "mergeRetries": merge_retries,
+            }),
+        ));
+    }
 
     Ok(RecoveryReport {
         expired_leases: expired.into_iter().map(|id| id.to_string()).collect(),
@@ -253,42 +253,6 @@ pub fn recover(hub: &Hub) -> HubResult<RecoveryReport> {
         inconsistent_tasks,
         merge_retries,
     })
-}
-
-/// Retry every approved task whose merge is still pending or failed. A failed
-/// retry is recorded again by `merge_approved_task` and reported, never lost.
-fn retry_pending_merges(hub: &Hub) -> Vec<String> {
-    let pending: Vec<String> = hub
-        .db()
-        .read(|conn| {
-            let mut stmt = conn.prepare(
-                "SELECT id FROM tasks
-                 WHERE state = 'approved' AND merge_status IN ('pending', 'failed')
-                   AND branch_name IS NOT NULL
-                 ORDER BY updated_at, id",
-            )?;
-            let rows = stmt
-                .query_map([], |row| row.get::<_, String>(0))?
-                .collect::<Result<Vec<_>, _>>()?;
-            Ok(rows)
-        })
-        .unwrap_or_default();
-    let mut retried = Vec::new();
-    for raw in pending {
-        let Ok(task_id) = raw.parse::<TaskId>() else {
-            continue;
-        };
-        match crate::git::merge::merge_approved_task(hub, task_id) {
-            Ok(outcome) => {
-                tracing::info!(task = %task_id, merged = outcome.merged, "startup recovery retried merge");
-            }
-            Err(err) => {
-                tracing::warn!(task = %task_id, error = %err, "startup recovery merge retry failed");
-            }
-        }
-        retried.push(task_id.to_string());
-    }
-    retried
 }
 
 fn orphan_worktrees(hub: &Hub) -> HubResult<Vec<String>> {

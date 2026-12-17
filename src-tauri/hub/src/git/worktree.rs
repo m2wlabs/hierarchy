@@ -188,6 +188,20 @@ pub fn worktree_create(hub: &Hub, task_id: TaskId) -> HubResult<WorktreeInfo> {
         .ok_or_else(|| HubError::TaskNotFound {
             id: task_id.to_string(),
         })?;
+    // Strictly idempotent: a task that already has its live worktree on disk
+    // gets it back without any git command or duplicate audit row.
+    if let (Some(branch), Some(path), Some(base_commit)) = (
+        task.branch_name.clone(),
+        task.worktree_path.clone(),
+        task.base_commit.clone(),
+    ) && Path::new(&path).is_dir()
+    {
+        return Ok(WorktreeInfo {
+            branch,
+            path,
+            base_commit,
+        });
+    }
     let project_id = hub
         .db()
         .read(|conn| task_repo::project_of_task(conn, task_id))?

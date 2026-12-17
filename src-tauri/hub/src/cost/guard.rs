@@ -795,6 +795,8 @@ pub fn project_resume(
             failures.join("; ")
         )));
     }
+    // Merges that were deferred while the project was paused are retried now.
+    crate::git::merge::retry_pending_merges(hub, Some(project_id));
     Ok(())
 }
 

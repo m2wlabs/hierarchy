@@ -80,20 +80,30 @@ impl Hub {
         }
 
         // A task's worktree is created at `start` (decision: P2-6), outside the
-        // DB transaction. Fencing is pre-checked so a zombie can never trigger
-        // git work; the transaction re-checks everything.
+        // DB transaction. Fencing and the state guard are pre-checked before
+        // any git work, so a zombie or a second `start` never touches git; the
+        // transaction re-checks everything.
+        let mut worktree_created = false;
         if event == TaskEvent::Start {
             let project = self.db().read(|conn| {
                 let task = repo::get(conn, task_id)?.ok_or_else(|| HubError::TaskNotFound {
                     id: task_id.to_string(),
                 })?;
                 ensure_agent_mutation(conn, &task, actor, input.fencing_token, now)?;
+                if task.state != TaskState::Claimed {
+                    return Err(HubError::IllegalTransition {
+                        task_id: task_id.to_string(),
+                        from: task.state.as_str().to_string(),
+                        event: "start".to_string(),
+                    });
+                }
                 Ok(repo::project_of_task(conn, task_id)?.map(|(id, _)| id))
             })?;
             if let Some(project_id) = project
                 && crate::project::get(self, project_id)?.repo_path.is_some()
             {
                 crate::git::worktree::worktree_create(self, task_id)?;
+                worktree_created = true;
             }
         }
 
@@ -122,7 +132,7 @@ impl Hub {
             ));
         }
 
-        let result = self.db().write(|tx| {
+        let write_result = self.db().write(|tx| {
             let mut task = repo::get(tx, task_id)?.ok_or_else(|| HubError::TaskNotFound {
                 id: task_id.to_string(),
             })?;
@@ -385,7 +395,23 @@ impl Hub {
                 lease: lease_grant,
                 review_id,
             })
-        })?;
+        });
+        let result = match write_result {
+            Ok(result) => result,
+            Err(err) => {
+                // Compensating note: the worktree exists but the transition did
+                // not commit. Recovery reports orphan worktrees; tie the
+                // warning to the task so the cause is traceable.
+                if worktree_created {
+                    tracing::warn!(
+                        task = %task_id,
+                        error = %err,
+                        "state transition failed after worktree creation; recovery will report the orphan worktree"
+                    );
+                }
+                return Err(err);
+            }
+        };
 
         // Publish only after commit.
         let mut event = HubEvent::new(

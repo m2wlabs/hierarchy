@@ -726,3 +726,76 @@ fn wip_commit_failure_is_recorded_in_diagnostics() {
     // The uncommitted work is still in the worktree.
     assert!(worktree.join("wip.txt").exists());
 }
+
+#[test]
+fn second_start_and_repeated_worktree_create_are_idempotent() {
+    let fx = setup(two_task_plan());
+    let worker = register_agent(&fx.hub, Tier::Worker);
+    let a = task_by_title(&fx.hub, "Task a");
+    let token = apply(&fx.hub, a, TaskEvent::Claim, &worker, EventInput::default())
+        .unwrap()
+        .lease
+        .unwrap()
+        .fencing_token;
+    apply(&fx.hub, a, TaskEvent::Start, &worker, with_token(token)).unwrap();
+    let created_rows = |hub: &Hub| -> i64 {
+        hub.db()
+            .read(|conn| {
+                Ok(conn.query_row(
+                    "SELECT count(*) FROM audit_log WHERE action = 'task.worktree_created'",
+                    [],
+                    |row| row.get(0),
+                )?)
+            })
+            .unwrap()
+    };
+    assert_eq!(created_rows(&fx.hub), 1);
+    let path = task_row(&fx.hub, a).worktree_path.unwrap();
+
+    // A second start is rejected by the state table before any git work.
+    let err = apply(&fx.hub, a, TaskEvent::Start, &worker, with_token(token)).unwrap_err();
+    assert_eq!(err.code(), crate::error::codes::TASK_ILLEGAL_TRANSITION);
+    assert_eq!(created_rows(&fx.hub), 1);
+
+    // worktree_create is strictly idempotent for a live worktree.
+    let first = crate::git::worktree::worktree_create(&fx.hub, a).unwrap();
+    let second = crate::git::worktree::worktree_create(&fx.hub, a).unwrap();
+    assert_eq!(first.branch, second.branch);
+    assert_eq!(first.path, second.path);
+    assert_eq!(first.base_commit, second.base_commit);
+    assert_eq!(second.path, path);
+    assert_eq!(created_rows(&fx.hub), 1);
+}
+
+#[test]
+fn paused_project_defers_merge_until_resume() {
+    let fx = setup(two_task_plan());
+    let worker = register_agent(&fx.hub, Tier::Worker);
+    let reviewer = register_agent(&fx.hub, Tier::Reviewer);
+    let a = task_by_title(&fx.hub, "Task a");
+    drive_to_approved(&fx.hub, a, &worker, &reviewer, "a.txt", "a");
+
+    fx.hub
+        .db()
+        .write(|tx| {
+            tx.execute(
+                "UPDATE projects SET status = 'paused', paused_reason = 'budget' WHERE id = ?1",
+                [fx.project.to_string()],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let err = merge_approved_task(&fx.hub, a).unwrap_err();
+    assert_eq!(err.code(), crate::error::codes::PROJECT_PAUSED);
+    let row = task_row(&fx.hub, a);
+    assert_eq!(row.merge_status, crate::task::MergeStatus::Pending);
+    assert_eq!(row.merge_error, None);
+    let integration_wt = integration_worktree(&fx);
+    assert!(!integration_wt.join("a.txt").exists());
+
+    // Resuming the project retries deferred merges.
+    crate::cost::project_resume(&fx.hub, fx.project, &Actor::human()).unwrap();
+    let row = task_row(&fx.hub, a);
+    assert_eq!(row.merge_status, crate::task::MergeStatus::Merged);
+    assert!(integration_wt.join("a.txt").exists());
+}

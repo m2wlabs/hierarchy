@@ -10,7 +10,7 @@ use crate::actor::Actor;
 use crate::error::{HubError, HubResult};
 use crate::git;
 use crate::git::worktree;
-use crate::ids::TaskId;
+use crate::ids::{ProjectId, TaskId};
 use crate::settings::{self, Scope};
 use crate::state::{EventInput, TaskEvent};
 use crate::task::{Task, repo as task_repo};
@@ -95,6 +95,13 @@ pub fn merge_task(hub: &Hub, task_id: TaskId) -> HubResult<MergeOutcome> {
             id: "unknown".into(),
         })?;
     let project = crate::project::get(hub, project_id)?;
+    // A paused project does not merge: approved tasks wait, and resuming the
+    // project retries their merges.
+    if project.status == crate::project::ProjectStatus::Paused {
+        return Err(HubError::ProjectPaused {
+            project_id: project_id.to_string(),
+        });
+    }
     let repo = PathBuf::from(
         project
             .repo_path
@@ -248,8 +255,10 @@ pub fn merge_approved_task(hub: &Hub, task_id: TaskId) -> HubResult<MergeOutcome
         Ok(outcome) => outcome,
         Err(err) => {
             // Persist the failure so the UI can show it and recovery/retry can
-            // pick it up. Only approved tasks waiting for a merge are marked.
-            if let Ok(Some(task)) = hub.db().read(|conn| task_repo::get(conn, task_id))
+            // pick it up. Only approved tasks waiting for a merge are marked;
+            // a paused project is a deferral, not a failure.
+            if !matches!(err, HubError::ProjectPaused { .. })
+                && let Ok(Some(task)) = hub.db().read(|conn| task_repo::get(conn, task_id))
                 && task.state == crate::state::TaskState::Approved
                 && matches!(
                     task.merge_status,
@@ -366,6 +375,48 @@ pub fn merge_retry(hub: &Hub, task_id: TaskId, actor: &Actor) -> HubResult<Merge
         });
     }
     merge_approved_task(hub, task_id)
+}
+
+/// Retry every approved task whose merge is pending or failed, optionally
+/// limited to one project. Returns the task ids that were attempted; failures
+/// are logged and recorded again by `merge_approved_task`.
+pub fn retry_pending_merges(hub: &Hub, project_id: Option<ProjectId>) -> Vec<String> {
+    let pending: Vec<String> = hub
+        .db()
+        .read(|conn| {
+            let sql = "SELECT t.id FROM tasks t
+                 JOIN phases ph ON ph.id = t.phase_id
+                 JOIN stages s ON s.id = ph.stage_id
+                 JOIN plan_versions pv ON pv.id = s.plan_version_id
+                 WHERE t.state = 'approved' AND t.merge_status IN ('pending', 'failed')
+                   AND t.branch_name IS NOT NULL
+                   AND (?1 IS NULL OR pv.project_id = ?1)
+                 ORDER BY t.updated_at, t.id";
+            let mut stmt = conn.prepare(sql)?;
+            let rows = stmt
+                .query_map([project_id.map(|id| id.to_string())], |row| {
+                    row.get::<_, String>(0)
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })
+        .unwrap_or_default();
+    let mut retried = Vec::new();
+    for raw in pending {
+        let Ok(task_id) = raw.parse::<TaskId>() else {
+            continue;
+        };
+        match merge_approved_task(hub, task_id) {
+            Ok(outcome) => {
+                tracing::info!(task = %task_id, merged = outcome.merged, "retried pending merge");
+            }
+            Err(err) => {
+                tracing::warn!(task = %task_id, error = %err, "pending merge retry failed");
+            }
+        }
+        retried.push(task_id.to_string());
+    }
+    retried
 }
 
 /// Whether to remove the task worktree after a successful merge.

@@ -986,3 +986,37 @@ fn pausing_a_task_in_review_keeps_its_locks() {
         2
     );
 }
+
+#[test]
+fn recovery_reports_inconsistent_tasks_and_publishes_an_event() {
+    let (hub, _clock) = test_hub_with_clock();
+    seed_locked_plan(&hub);
+    let (worker_actor, _) = worker(&hub);
+    let task = task_id(&hub, "Initialise repository");
+    claim(&hub, task, &worker_actor);
+
+    // Corrupt the latest transition so it no longer matches the stored state.
+    hub.db()
+        .write(|tx| {
+            tx.execute(
+                "UPDATE task_transitions SET to_state = 'pending'
+                 WHERE task_id = ?1
+                   AND id = (SELECT max(id) FROM task_transitions WHERE task_id = ?1)",
+                [task.to_string()],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+    let mut events = hub.events().subscribe();
+    let report = crate::lease::recover(&hub).unwrap();
+    assert_eq!(report.inconsistent_tasks, vec![task.to_string()]);
+    let mut found = None;
+    while let Ok(event) = events.try_recv() {
+        if event.kind == "recovery.inconsistent_tasks" {
+            found = Some(event);
+        }
+    }
+    let event = found.expect("recovery finding must be published as an event");
+    assert_eq!(event.data["inconsistentTasks"][0], task.to_string());
+}

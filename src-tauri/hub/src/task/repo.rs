@@ -138,6 +138,25 @@ pub fn agents_who_worked(conn: &Connection, task: TaskId) -> HubResult<Vec<Strin
     Ok(rows)
 }
 
+/// Tasks whose stored state does not match their latest transition.
+/// Reported, never silently fixed.
+pub fn inconsistent_tasks(conn: &Connection) -> HubResult<Vec<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT t.id FROM tasks t
+         WHERE EXISTS (SELECT 1 FROM task_transitions tr WHERE tr.task_id = t.id)
+           AND NOT EXISTS (
+            SELECT 1 FROM task_transitions tr
+            WHERE tr.id = (SELECT max(id) FROM task_transitions WHERE task_id = t.id)
+              AND tr.to_state = t.state
+         )
+         ORDER BY t.id",
+    )?;
+    let rows = stmt
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
 pub fn has_evidence(conn: &Connection, task: TaskId) -> HubResult<bool> {
     let count: i64 = conn.query_row(
         "SELECT count(*) FROM evidence WHERE task_id = ?1",

@@ -30,15 +30,23 @@ pub struct IntegrityReportDto {
     pub ok: bool,
     pub integrity: Vec<String>,
     pub foreign_keys: Vec<String>,
+    /// Tasks whose stored state does not match their latest transition.
+    /// Reported here and via the `recovery.inconsistent_tasks` event.
+    pub inconsistent_tasks: Vec<String>,
 }
 
-/// Run `PRAGMA integrity_check` and `PRAGMA foreign_key_check`.
+/// Run `PRAGMA integrity_check`, `PRAGMA foreign_key_check` and the task
+/// consistency check.
 #[tauri::command]
 pub async fn db_integrity_check(state: State<'_, Hub>) -> Result<IntegrityReportDto, HubError> {
     let report = state.db().integrity_check()?;
+    let inconsistent_tasks = state
+        .db()
+        .read(hierarchy_hub::task::repo::inconsistent_tasks)?;
     Ok(IntegrityReportDto {
-        ok: report.ok,
+        ok: report.ok && inconsistent_tasks.is_empty(),
         integrity: report.integrity,
         foreign_keys: report.foreign_keys,
+        inconsistent_tasks,
     })
 }
