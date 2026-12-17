@@ -178,3 +178,18 @@ to the owner instead of being decided here.
   that eslint tried to parse).
 - Turbopack's `.next` cache can go bad and make `next build` fail with bogus
   allocation errors; `rm -rf .next` fixes it. Noted for future builds.
+
+## P2-1 Phase 2 schema
+
+- The Phase 2 tables are migration `0003_phase2_core` (not `0002`): the audit
+  append-only guards already took `0002`. Migration numbers are sequential,
+  not tied to work-package labels.
+- Guards live in the database, not only in Rust: locked-plan immutability for
+  `plan_versions`, `stages`, `phases`, `tasks` and `task_dependencies`;
+  `tasks.state` may only change when a matching `task_transitions` row was
+  inserted first (`apply_event` does exactly that); `evidence` and `reviews`
+  reject UPDATE/DELETE.
+- `task_transitions.id` is an AUTOINCREMENT surrogate so "latest transition"
+  is unambiguous.
+- `agents` is created before `tasks` so `tasks.assigned_agent_id` can have a
+  real FK.

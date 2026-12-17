@@ -206,3 +206,175 @@ fn integrity_check_reports_foreign_key_violations() {
     assert!(!report.ok);
     assert_eq!(report.foreign_keys.len(), 1);
 }
+
+// --- Phase 2 schema guards (P2-1) -------------------------------------------
+
+use crate::ids::{PhaseId, PlanVersionId, ProjectId, StageId, TaskId, WorkspaceId};
+
+struct SeededPlan {
+    plan: String,
+    task: String,
+}
+
+/// Insert a project with one locked-able plan tree using raw SQL.
+fn seed_plan(db: &Db) -> SeededPlan {
+    let workspace_id = WorkspaceId::new();
+    let project_id = ProjectId::new();
+    let plan_id = PlanVersionId::new();
+    let stage_id = StageId::new();
+    let phase_id = PhaseId::new();
+    let task_id = TaskId::new();
+
+    db.write(|tx| {
+        tx.execute(
+            "INSERT INTO workspaces (id, name, status, created_at, updated_at) VALUES (?1, 'ws', 'active', 0, 0)",
+            rusqlite::params![workspace_id.to_string()],
+        )?;
+        tx.execute(
+            "INSERT INTO projects (id, workspace_id, name, slug, status, created_at, updated_at)
+             VALUES (?1, ?2, 'proj', 'proj', 'active', 0, 0)",
+            rusqlite::params![project_id.to_string(), workspace_id.to_string()],
+        )?;
+        tx.execute(
+            "INSERT INTO plan_versions (id, project_id, version, spec_hash, created_at) VALUES (?1, ?2, 1, 'hash', 0)",
+            rusqlite::params![plan_id.to_string(), project_id.to_string()],
+        )?;
+        tx.execute(
+            "INSERT INTO stages (id, plan_version_id, ordinal, name) VALUES (?1, ?2, 1, 'stage')",
+            rusqlite::params![stage_id.to_string(), plan_id.to_string()],
+        )?;
+        tx.execute(
+            "INSERT INTO phases (id, stage_id, ordinal, name) VALUES (?1, ?2, 1, 'phase')",
+            rusqlite::params![phase_id.to_string(), stage_id.to_string()],
+        )?;
+        tx.execute(
+            "INSERT INTO tasks (id, phase_id, ordinal, title, min_tier, created_at, updated_at)
+             VALUES (?1, ?2, 1, 'task', 'worker', 0, 0)",
+            rusqlite::params![task_id.to_string(), phase_id.to_string()],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+
+    SeededPlan {
+        plan: plan_id.to_string(),
+        task: task_id.to_string(),
+    }
+}
+
+fn lock_plan(db: &Db, plan: &str) {
+    db.write(|tx| {
+        tx.execute(
+            "UPDATE plan_versions SET status = 'locked', locked_at = 1 WHERE id = ?1",
+            [plan],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+fn locked_plan_blocks_definitional_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = open_migrated(&dir);
+    let seeded = seed_plan(&db);
+    lock_plan(&db, &seeded.plan);
+
+    for sql in [
+        format!(
+            "UPDATE tasks SET title = 'changed' WHERE id = '{}'",
+            seeded.task
+        ),
+        format!("DELETE FROM tasks WHERE id = '{}'", seeded.task),
+        "INSERT INTO stages (id, plan_version_id, ordinal, name) VALUES ('x', 'y', 2, 's')"
+            .to_string(),
+        format!(
+            "UPDATE plan_versions SET spec_hash = 'other' WHERE id = '{}'",
+            seeded.plan
+        ),
+        format!("DELETE FROM plan_versions WHERE id = '{}'", seeded.plan),
+    ] {
+        let result = db.write(|tx| {
+            tx.execute(&sql, [])?;
+            Ok(())
+        });
+        assert!(result.is_err(), "expected lock to block: {sql}");
+    }
+
+    // State columns are still mutable.
+    db.write(|tx| {
+        tx.execute(
+            "UPDATE tasks SET rejection_count = rejection_count + 1 WHERE id = ?1",
+            [&seeded.task],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+fn task_state_requires_a_transition_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = open_migrated(&dir);
+    let seeded = seed_plan(&db);
+
+    let bare = db.write(|tx| {
+        tx.execute(
+            "UPDATE tasks SET state = 'claimed' WHERE id = ?1",
+            [&seeded.task],
+        )?;
+        Ok(())
+    });
+    assert!(bare.is_err());
+
+    db.write(|tx| {
+        tx.execute(
+            "INSERT INTO task_transitions (task_id, from_state, to_state, event, actor_type, ts)
+             VALUES (?1, 'pending', 'claimed', 'claim', 'agent', 0)",
+            [&seeded.task],
+        )?;
+        tx.execute(
+            "UPDATE tasks SET state = 'claimed' WHERE id = ?1",
+            [&seeded.task],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+fn evidence_and_reviews_are_append_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = open_migrated(&dir);
+    let seeded = seed_plan(&db);
+
+    db.write(|tx| {
+        tx.execute(
+            "INSERT INTO evidence (id, task_id, kind, payload_json, checksum_sha256, created_at)
+             VALUES ('e1', ?1, 'assertion', '{}', 'sum', 0)",
+            [&seeded.task],
+        )?;
+        tx.execute(
+            "INSERT INTO reviews (id, task_id, decision, created_at) VALUES ('r1', ?1, 'approved', 0)",
+            [&seeded.task],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+
+    for sql in [
+        "UPDATE evidence SET payload_json = '{}' WHERE id = 'e1'",
+        "DELETE FROM evidence WHERE id = 'e1'",
+        "UPDATE reviews SET decision = 'rejected' WHERE id = 'r1'",
+        "DELETE FROM reviews WHERE id = 'r1'",
+    ] {
+        assert!(
+            db.write(|tx| {
+                tx.execute(sql, [])?;
+                Ok(())
+            })
+            .is_err(),
+            "expected append-only guard for: {sql}"
+        );
+    }
+}
