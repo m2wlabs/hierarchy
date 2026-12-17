@@ -161,3 +161,20 @@ to the owner instead of being decided here.
   plugins are exposed).
 - **Single instance**: `tauri-plugin-single-instance` is registered first and
   focuses the existing window, so two Hub processes never share a database.
+
+## P1-8 Frontend plumbing
+
+- **Dev console routing**: `app/dev/hub/page.hub.tsx` is only a route when
+  `NEXT_PUBLIC_HUB_DEV=1`, via `pageExtensions` in `next.config.ts`. With the
+  flag off, `/dev/hub` is not exported at all (verified in the build route
+  list). No product screen is touched.
+- **Bindings**: ts-rs DTOs are exported by
+  `src-tauri/tests/export_bindings.rs` into `lib/hub/bindings/` (checked in,
+  regenerate with `bun run hub:bindings`). `i64` maps to `number` because all
+  uses are timestamps/micro-USD below 2^53.
+- **Naming**: command arguments are camelCase in JS (Tauri converts), DTO fields
+  keep Rust snake_case as generated. The UI contract documents both.
+- **ESLint** now ignores `src-tauri/**` (Rust build artifacts emitted JS files
+  that eslint tried to parse).
+- Turbopack's `.next` cache can go bad and make `next build` fail with bogus
+  allocation errors; `rm -rf .next` fixes it. Noted for future builds.

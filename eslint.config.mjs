@@ -12,6 +12,8 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    // Rust build artifacts and local toolchain are not frontend source.
+    "src-tauri/**",
   ]),
 ]);
 
