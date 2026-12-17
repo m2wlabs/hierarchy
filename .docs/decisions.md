@@ -317,9 +317,15 @@ to the owner instead of being decided here.
   (Windows is case-insensitive; normalizing everywhere is predictable). Two
   paths conflict when equal, when one is a path-component prefix of the other,
   or when a glob on either side matches the other (`globset`).
-- Locks are acquired at claim with `expires_at` = lease expiry, and released on
-  release, lease expiry and successful merge. The lease sweeper purges expired
-  lock rows, so a stuck task cannot deadlock the plan forever.
+- Locks are acquired at claim tied to the lease clock (`expires_at` = lease
+  expiry) and renewed together with the lease. When the task is submitted for
+  review the lease ends and the locks become indefinite (`expires_at = NULL`):
+  they stay held through `in_review` and `approved` until the merge succeeds.
+  They are released on release, lease expiry while working, or successful
+  merge. A rejected or merge-conflicted task gets a fresh lease and its locks
+  are re-armed to that lease expiry. The lease sweeper still purges expired
+  lock rows as a safety net. (Review round B1: locks used to keep the original
+  claim expiry, so they could expire under a renewed lease or in review.)
 - `available_tasks` filters to pending tasks with dependencies approved +
   merged, an active project, no contended lock, and (for agent callers) enough
   tier and declared capabilities.

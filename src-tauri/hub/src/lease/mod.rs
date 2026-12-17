@@ -190,6 +190,8 @@ pub fn renew(
             "UPDATE leases SET renewals = ?2, expires_at = ?3 WHERE id = ?1",
             params![lease.id.to_string(), lease.renewals, lease.expires_at],
         )?;
+        // Locks are tied to the active lease and must not expire before it.
+        crate::locks::set_expiry_in_tx(tx, task, Some(lease.expires_at))?;
         Ok(lease)
     })?;
 

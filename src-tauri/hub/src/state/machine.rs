@@ -172,6 +172,9 @@ impl Hub {
                 TaskEvent::ValidationPassed => {
                     repo::close_attempt(tx, task_id, "submitted_for_review", None, None, now)?;
                     lease::release_in_tx(tx, task_id, "submitted_for_review", now)?;
+                    // The task no longer has a lease clock, but its locks stay
+                    // held while it waits for review and merge.
+                    crate::locks::set_expiry_in_tx(tx, task_id, None)?;
                 }
                 TaskEvent::Reject | TaskEvent::Approve => {
                     if event == TaskEvent::Reject {
@@ -210,6 +213,9 @@ impl Hub {
                     // a fresh lease so it can rebase and re-submit.
                     if let Some(agent_id) = task.assigned_agent_id {
                         lease_grant = Some(lease::grant_in_tx(tx, task_id, agent_id, now)?);
+                        if let Some(grant) = &lease_grant {
+                            crate::locks::set_expiry_in_tx(tx, task_id, Some(grant.expires_at))?;
+                        }
                         repo::open_attempt(
                             tx,
                             task_id,
@@ -244,6 +250,9 @@ impl Hub {
             {
                 // Hand the worker a fresh lease so it can fix and resubmit.
                 lease_grant = Some(lease::grant_in_tx(tx, task_id, agent_id, now)?);
+                if let Some(grant) = &lease_grant {
+                    crate::locks::set_expiry_in_tx(tx, task_id, Some(grant.expires_at))?;
+                }
                 repo::open_attempt(
                     tx,
                     task_id,

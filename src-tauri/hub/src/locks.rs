@@ -140,6 +140,24 @@ pub fn release_in_tx(tx: &Transaction<'_>, task: TaskId) -> HubResult<()> {
     Ok(())
 }
 
+/// Set the expiry of every lock held by a task.
+///
+/// `Some(ts)` ties the locks to an active lease (claim, renew, fresh lease on
+/// reject/conflict); `None` keeps them held without a clock while the task is
+/// in review or waiting for its merge. Locks live until the task merges, is
+/// released, or its lease expires while it is working.
+pub fn set_expiry_in_tx(
+    tx: &Transaction<'_>,
+    task: TaskId,
+    expires_at: Option<i64>,
+) -> HubResult<()> {
+    tx.execute(
+        "UPDATE resource_locks SET expires_at = ?2 WHERE task_id = ?1",
+        params![task.to_string(), expires_at],
+    )?;
+    Ok(())
+}
+
 /// Drop locks whose expiry has passed (called by the lease sweeper).
 pub fn purge_expired_in_tx(tx: &Transaction<'_>, now: i64) -> HubResult<usize> {
     Ok(tx.execute(

@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use super::*;
 use crate::actor::Actor;
-use crate::clock::FakeClock;
+use crate::clock::{Clock, FakeClock};
 use crate::db::Db;
 use crate::evidence::EvidenceKind;
 use crate::ids::{AgentId, PlanVersionId, ProjectId, TaskId, WorkspaceId};
@@ -40,6 +40,7 @@ fn resource_and_path_namespaces_do_not_mix() {
 
 struct Fixture {
     hub: Hub,
+    clock: Arc<FakeClock>,
     _data: tempfile::TempDir,
     plan: PlanVersionId,
     worker: Actor,
@@ -66,9 +67,10 @@ fn setup() -> Fixture {
     let data = tempfile::tempdir().unwrap();
     let db = Db::open_in_memory(&Secret::new([10u8; 32])).unwrap();
     db.migrate(0).unwrap();
+    let clock = Arc::new(FakeClock::new(1_000));
     let hub = Hub::new(
         db,
-        Arc::new(FakeClock::new(1_000)),
+        clock.clone(),
         Box::new(MemoryStore::new()),
         data.path().to_path_buf(),
     );
@@ -133,10 +135,42 @@ fn setup() -> Fixture {
 
     Fixture {
         hub,
+        clock,
         _data: data,
         plan: imported.plan_version_id,
         worker: Actor::agent(agent_id.to_string(), Tier::Worker),
     }
+}
+
+fn lock_expiries(fx: &Fixture, task: TaskId) -> Vec<Option<i64>> {
+    fx.hub
+        .db()
+        .read(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT expires_at FROM resource_locks WHERE task_id = ?1 ORDER BY lock_key",
+            )?;
+            let rows = stmt
+                .query_map([task.to_string()], |row| row.get::<_, Option<i64>>(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })
+        .unwrap()
+}
+
+fn reviewer_actor(fx: &Fixture) -> Actor {
+    let id = AgentId::new();
+    fx.hub
+        .db()
+        .write(|tx| {
+            tx.execute(
+                "INSERT INTO agents (id, name, provider, model, tier, declared_capabilities_json, created_at)
+                 VALUES (?1, ?1, 'test', 'test', 'reviewer', '[]', 0)",
+                [id.to_string()],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    Actor::agent(id.to_string(), Tier::Reviewer)
 }
 
 fn task(fx: &Fixture, title: &str) -> TaskId {
@@ -238,5 +272,149 @@ fn expired_locks_are_ignored() {
         .unwrap();
     crate::lease::sweep(&fx.hub, fx.hub.clock().now_ms()).unwrap();
 
+    claim(&fx, b).unwrap();
+}
+
+#[test]
+fn renew_extends_lease_and_locks() {
+    let fx = setup();
+    let a = task(&fx, "Task a");
+    let b = task(&fx, "Task b");
+    let grant = claim(&fx, a).unwrap().lease.unwrap();
+    let original_expiry = grant.expires_at;
+
+    // 20 minutes in, the agent renews its lease. Locks must move with it.
+    fx.clock.advance(20 * 60_000);
+    let renewed = crate::lease::renew(&fx.hub, a, grant.fencing_token, &fx.worker).unwrap();
+    assert!(renewed.expires_at > original_expiry);
+    let expiries = lock_expiries(&fx, a);
+    assert_eq!(expiries.len(), 2);
+    assert!(
+        expiries
+            .iter()
+            .all(|expiry| *expiry == Some(renewed.expires_at)),
+        "locks must expire with the renewed lease: {expiries:?}"
+    );
+
+    // Past the original lease/lock expiry the renewed lease still owns both.
+    fx.clock.set(original_expiry + 1);
+    crate::lease::sweep(&fx.hub, fx.clock.now_ms()).unwrap();
+    let err = claim(&fx, b).unwrap_err();
+    assert_eq!(err.code(), crate::error::codes::LOCK_CONTENDED);
+    assert_eq!(fx.hub.db().read(|conn| held_by(conn, a)).unwrap().len(), 2);
+}
+
+#[test]
+fn locks_are_held_through_review_until_merge() {
+    let fx = setup();
+    let a = task(&fx, "Task a");
+    let b = task(&fx, "Task b");
+    let token = claim(&fx, a).unwrap().lease.unwrap().fencing_token;
+    for event in [TaskEvent::Start, TaskEvent::PostEvidence] {
+        fx.hub
+            .apply_event(
+                a,
+                event,
+                &fx.worker,
+                EventInput {
+                    fencing_token: Some(token),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+    }
+    fx.hub
+        .apply_event(
+            a,
+            TaskEvent::ValidationPassed,
+            &Actor::system(),
+            EventInput::default(),
+        )
+        .unwrap();
+
+    // The task waits in review far longer than a lease lasts.
+    fx.clock.advance(5 * 60 * 60_000);
+    let swept = crate::lease::sweep(&fx.hub, fx.clock.now_ms()).unwrap();
+    assert!(swept.is_empty());
+    let expiries = lock_expiries(&fx, a);
+    assert_eq!(expiries, vec![None, None]);
+    let err = claim(&fx, b).unwrap_err();
+    assert_eq!(err.code(), crate::error::codes::LOCK_CONTENDED);
+
+    // Approval alone does not release the locks; the merge does.
+    let reviewer = reviewer_actor(&fx);
+    fx.hub
+        .apply_event(a, TaskEvent::Approve, &reviewer, EventInput::default())
+        .unwrap();
+    let err = claim(&fx, b).unwrap_err();
+    assert_eq!(err.code(), crate::error::codes::LOCK_CONTENDED);
+
+    fx.hub
+        .apply_event(
+            a,
+            TaskEvent::MergeOk,
+            &Actor::system(),
+            EventInput {
+                merge_commit: Some("abc123".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(
+        fx.hub
+            .db()
+            .read(|conn| held_by(conn, a))
+            .unwrap()
+            .is_empty()
+    );
+    claim(&fx, b).unwrap();
+}
+
+#[test]
+fn rejected_task_rearms_lock_expiry_with_new_lease() {
+    let fx = setup();
+    let a = task(&fx, "Task a");
+    let b = task(&fx, "Task b");
+    let token = claim(&fx, a).unwrap().lease.unwrap().fencing_token;
+    for event in [TaskEvent::Start, TaskEvent::PostEvidence] {
+        fx.hub
+            .apply_event(
+                a,
+                event,
+                &fx.worker,
+                EventInput {
+                    fencing_token: Some(token),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+    }
+    fx.hub
+        .apply_event(
+            a,
+            TaskEvent::ValidationPassed,
+            &Actor::system(),
+            EventInput::default(),
+        )
+        .unwrap();
+    fx.clock.advance(2 * 60 * 60_000);
+
+    let reviewer = reviewer_actor(&fx);
+    let rejected = fx
+        .hub
+        .apply_event(a, TaskEvent::Reject, &reviewer, EventInput::default())
+        .unwrap();
+    let grant = rejected.lease.expect("reject grants a fresh lease");
+    assert!(grant.fencing_token > token);
+    assert_eq!(
+        lock_expiries(&fx, a),
+        vec![Some(grant.expires_at), Some(grant.expires_at)]
+    );
+
+    // The fresh lease keeps blocking others until it expires.
+    let err = claim(&fx, b).unwrap_err();
+    assert_eq!(err.code(), crate::error::codes::LOCK_CONTENDED);
+    fx.clock.advance(31 * 60_000);
+    crate::lease::sweep(&fx.hub, fx.clock.now_ms()).unwrap();
     claim(&fx, b).unwrap();
 }
