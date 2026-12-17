@@ -26,23 +26,40 @@ pub struct RecoveryReport {
 
 /// Expire every due lease. Returns the tasks that were reclaimed.
 pub fn sweep(hub: &Hub, now: i64) -> HubResult<Vec<TaskId>> {
-    let due: Vec<String> = hub.db().read(|conn| {
+    let due: Vec<(String, String)> = hub.db().read(|conn| {
         let mut stmt = conn.prepare(
-            "SELECT task_id FROM leases
-             WHERE released_at IS NULL AND expires_at <= ?1
-             ORDER BY expires_at",
+            "SELECT l.task_id, t.state FROM leases l JOIN tasks t ON t.id = l.task_id
+             WHERE l.released_at IS NULL AND l.expires_at <= ?1
+             ORDER BY l.expires_at",
         )?;
         let rows = stmt
-            .query_map([now], |row| row.get::<_, String>(0))?
+            .query_map([now], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
     })?;
 
     let mut expired = Vec::new();
-    for raw in due {
+    for (raw, state) in due {
         let Ok(task_id) = raw.parse::<TaskId>() else {
             continue;
         };
+        // Only working tasks can expire. A lease on any other state is
+        // orphaned (for example a legacy row from before pause released
+        // leases): close it once and quietly instead of warning every sweep.
+        if !matches!(state.as_str(), "claimed" | "in_progress") {
+            hub.db().write(|tx| {
+                tx.execute(
+                    "UPDATE leases SET released_at = ?2, release_reason = 'orphaned'
+                     WHERE task_id = ?1 AND released_at IS NULL",
+                    rusqlite::params![task_id.to_string(), now],
+                )?;
+                Ok(())
+            })?;
+            tracing::debug!(task = %task_id, state = %state, "closed orphaned lease");
+            continue;
+        }
         let task = hub.db().read(|conn| repo::get(conn, task_id))?;
         let Some(task) = task else { continue };
 
@@ -68,8 +85,20 @@ pub fn sweep(hub: &Hub, now: i64) -> HubResult<Vec<TaskId>> {
         match outcome {
             Ok(_) => expired.push(task_id),
             Err(err) => {
-                // The lease may have been released between the read and now.
-                tracing::warn!(task = %task_id, error = %err, "lease expiry skipped");
+                // The lease may have been released between the read and now
+                // (a pause or release raced the sweep). Only warn when the
+                // lease is somehow still active.
+                let still_active = hub
+                    .db()
+                    .read(|conn| crate::lease::active_for_task(conn, task_id))
+                    .ok()
+                    .flatten()
+                    .is_some();
+                if still_active {
+                    tracing::warn!(task = %task_id, error = %err, "lease expiry skipped");
+                } else {
+                    tracing::debug!(task = %task_id, error = %err, "lease already released before sweep");
+                }
             }
         }
     }

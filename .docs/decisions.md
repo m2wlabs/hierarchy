@@ -271,6 +271,15 @@ to the owner instead of being decided here.
   a new attempt number.
 - Startup recovery reports orphan worktrees and tasks whose stored state does
   not match their latest transition. It never deletes or "fixes" anything.
+- **Pausing a leased task** (`budget_pause`, `project_pause`, `hold` from
+  `claimed`, `in_progress` or `evidence_posted`) releases its lease and locks,
+  closes the attempt with `end_reason = 'paused'` (uncommitted work is saved as
+  a WIP commit first, like lease expiry), clears the assignee and sets
+  `resume_to = 'pending'`. The next claim starts a fresh attempt on the same
+  branch. Pausing a task in review keeps its locks and resumes back to
+  `in_review`. The sweeper only expires leases on working tasks and quietly
+  closes orphaned lease rows, so it never logs the same warning every sweep
+  (review round B3).
 
 ## P2-6 Git layer & worktrees
 

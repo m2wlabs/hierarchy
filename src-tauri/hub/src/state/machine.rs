@@ -88,6 +88,27 @@ impl Hub {
             }
         }
 
+        // Pausing a task that is still working releases its lease and locks.
+        // Preserve uncommitted work first, outside the transaction, exactly as
+        // lease expiry does.
+        let mut pause_diagnostics: Option<(Option<String>, Option<String>)> = None;
+        if matches!(
+            event,
+            TaskEvent::BudgetPause | TaskEvent::ProjectPause | TaskEvent::Hold
+        ) && let Some(task) = self.db().read(|conn| repo::get(conn, task_id))?
+            && matches!(
+                task.state,
+                TaskState::Claimed | TaskState::InProgress | TaskState::EvidencePosted
+            )
+        {
+            let attempt_no = self
+                .db()
+                .read(|conn| repo::open_attempt_of(conn, task_id))?
+                .map(|(_, number)| number)
+                .unwrap_or(0);
+            pause_diagnostics = Some(lease::capture_diagnostics(&task, attempt_no));
+        }
+
         let result = self.db().write(|tx| {
             let mut task = repo::get(tx, task_id)?.ok_or_else(|| HubError::TaskNotFound {
                 id: task_id.to_string(),
@@ -225,18 +246,33 @@ impl Hub {
                         )?;
                     }
                 }
-                TaskEvent::BudgetPause => {
-                    task.block_reason = Some("budget".into());
-                    task.resume_to = Some(from);
-                }
-                TaskEvent::ProjectPause => {
-                    task.block_reason = Some("project_paused".into());
-                    task.resume_to = Some(from);
-                }
-                TaskEvent::Hold => {
-                    task.block_reason =
-                        Some(input.reason.clone().unwrap_or_else(|| "manual_hold".into()));
-                    task.resume_to = Some(from);
+                TaskEvent::BudgetPause | TaskEvent::ProjectPause | TaskEvent::Hold => {
+                    task.block_reason = Some(match event {
+                        TaskEvent::BudgetPause => "budget".into(),
+                        TaskEvent::ProjectPause => "project_paused".into(),
+                        _ => input.reason.clone().unwrap_or_else(|| "manual_hold".into()),
+                    });
+                    if matches!(
+                        from,
+                        TaskState::Claimed | TaskState::InProgress | TaskState::EvidencePosted
+                    ) {
+                        // A paused task must not keep a lease, locks or an open
+                        // attempt. It resumes to `pending` so the next claim
+                        // starts a fresh attempt on the same branch/worktree.
+                        lease::release_in_tx(tx, task_id, "paused", now)?;
+                        crate::locks::release_in_tx(tx, task_id)?;
+                        let (head, diagnostics) = pause_diagnostics
+                            .as_ref()
+                            .map(|(head, diagnostics)| {
+                                (head.as_deref(), diagnostics.as_deref())
+                            })
+                            .unwrap_or((None, None));
+                        repo::close_attempt(tx, task_id, "paused", head, diagnostics, now)?;
+                        task.assigned_agent_id = None;
+                        task.resume_to = Some(TaskState::Pending);
+                    } else {
+                        task.resume_to = Some(from);
+                    }
                 }
                 TaskEvent::Resume => {
                     task.block_reason = None;

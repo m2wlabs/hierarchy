@@ -759,3 +759,219 @@ fn expired_but_unswept_lease_is_stale_everywhere() {
     assert_eq!(evidence_count, 0);
     assert_eq!(renewals, 0);
 }
+
+fn open_lease_count(hub: &Hub, task: TaskId) -> i64 {
+    hub.db()
+        .read(|conn| {
+            Ok(conn.query_row(
+                "SELECT count(*) FROM leases WHERE task_id = ?1 AND released_at IS NULL",
+                [task.to_string()],
+                |row| row.get(0),
+            )?)
+        })
+        .unwrap()
+}
+
+fn latest_attempt(hub: &Hub, task: TaskId) -> (i64, Option<i64>, Option<String>, String) {
+    hub.db()
+        .read(|conn| {
+            Ok(conn.query_row(
+                "SELECT attempt_no, ended_at, end_reason, diagnostic_json FROM task_attempts
+                 WHERE task_id = ?1 ORDER BY attempt_no DESC LIMIT 1",
+                [task.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )?)
+        })
+        .unwrap()
+}
+
+#[test]
+fn pausing_a_leased_task_releases_lease_locks_and_attempt() {
+    let (hub, clock) = test_hub_with_clock();
+    seed_locked_plan(&hub);
+    let (worker_actor, _) = worker(&hub);
+    let task = task_id(&hub, "Initialise repository");
+    let token = claim(&hub, task, &worker_actor);
+    apply(
+        &hub,
+        task,
+        TaskEvent::Start,
+        &worker_actor,
+        with_token(token),
+    )
+    .unwrap();
+
+    apply(
+        &hub,
+        task,
+        TaskEvent::Hold,
+        &Actor::human(),
+        EventInput {
+            reason: Some("manual_hold".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(task_state(&hub, task), TaskState::Blocked);
+    let row = hub
+        .db()
+        .read(|conn| crate::task::repo::get(conn, task))
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.block_reason.as_deref(), Some("manual_hold"));
+    assert_eq!(row.resume_to, Some(TaskState::Pending));
+    assert_eq!(row.assigned_agent_id, None);
+    assert_eq!(open_lease_count(&hub, task), 0);
+    assert!(
+        hub.db()
+            .read(|conn| crate::locks::held_by(conn, task))
+            .unwrap()
+            .is_empty()
+    );
+    let (attempt_no, ended, reason, diagnostic) = latest_attempt(&hub, task);
+    assert_eq!(attempt_no, 1);
+    assert!(ended.is_some());
+    assert_eq!(reason.as_deref(), Some("paused"));
+    assert!(diagnostic.contains("attemptNo"));
+
+    // Sweeping past the old lease expiry finds nothing to expire, every time.
+    clock.advance(31 * 60_000);
+    for _ in 0..3 {
+        let swept = crate::lease::sweep(&hub, clock.now_ms()).unwrap();
+        assert!(swept.is_empty());
+    }
+    assert_eq!(open_lease_count(&hub, task), 0);
+
+    // Resume returns to pending; the next claim starts a fresh attempt.
+    apply(
+        &hub,
+        task,
+        TaskEvent::Resume,
+        &Actor::human(),
+        EventInput::default(),
+    )
+    .unwrap();
+    assert_eq!(task_state(&hub, task), TaskState::Pending);
+    let new_token = claim(&hub, task, &worker_actor);
+    assert!(new_token > token);
+    assert_eq!(latest_attempt(&hub, task).0, 2);
+}
+
+#[test]
+fn budget_pause_of_a_leased_task_releases_its_lease() {
+    let (hub, clock) = test_hub_with_clock();
+    seed_locked_plan(&hub);
+    let (worker_actor, _) = worker(&hub);
+    let task = task_id(&hub, "Initialise repository");
+    let token = claim(&hub, task, &worker_actor);
+    apply(
+        &hub,
+        task,
+        TaskEvent::Start,
+        &worker_actor,
+        with_token(token),
+    )
+    .unwrap();
+
+    apply(
+        &hub,
+        task,
+        TaskEvent::BudgetPause,
+        &Actor::system(),
+        EventInput {
+            reason: Some("budget".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let row = hub
+        .db()
+        .read(|conn| crate::task::repo::get(conn, task))
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.block_reason.as_deref(), Some("budget"));
+    assert_eq!(row.resume_to, Some(TaskState::Pending));
+    assert_eq!(open_lease_count(&hub, task), 0);
+    assert!(
+        hub.db()
+            .read(|conn| crate::locks::held_by(conn, task))
+            .unwrap()
+            .is_empty()
+    );
+    clock.advance(31 * 60_000);
+    assert!(
+        crate::lease::sweep(&hub, clock.now_ms())
+            .unwrap()
+            .is_empty()
+    );
+
+    apply(
+        &hub,
+        task,
+        TaskEvent::Resume,
+        &Actor::human(),
+        EventInput::default(),
+    )
+    .unwrap();
+    assert_eq!(task_state(&hub, task), TaskState::Pending);
+    claim(&hub, task, &worker_actor);
+}
+
+#[test]
+fn pausing_a_task_in_review_keeps_its_locks() {
+    let (hub, _clock) = test_hub_with_clock();
+    seed_locked_plan(&hub);
+    let (worker_actor, _) = worker(&hub);
+    let task = task_id(&hub, "Initialise repository");
+    let token = claim(&hub, task, &worker_actor);
+    for event in [TaskEvent::Start, TaskEvent::PostEvidence] {
+        apply(&hub, task, event, &worker_actor, with_token(token)).unwrap();
+    }
+    apply(
+        &hub,
+        task,
+        TaskEvent::ValidationPassed,
+        &Actor::system(),
+        EventInput::default(),
+    )
+    .unwrap();
+
+    apply(
+        &hub,
+        task,
+        TaskEvent::Hold,
+        &Actor::human(),
+        EventInput::default(),
+    )
+    .unwrap();
+    let row = hub
+        .db()
+        .read(|conn| crate::task::repo::get(conn, task))
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.resume_to, Some(TaskState::InReview));
+    assert_eq!(
+        hub.db()
+            .read(|conn| crate::locks::held_by(conn, task))
+            .unwrap()
+            .len(),
+        2
+    );
+
+    apply(
+        &hub,
+        task,
+        TaskEvent::Resume,
+        &Actor::human(),
+        EventInput::default(),
+    )
+    .unwrap();
+    assert_eq!(task_state(&hub, task), TaskState::InReview);
+    assert_eq!(
+        hub.db()
+            .read(|conn| crate::locks::held_by(conn, task))
+            .unwrap()
+            .len(),
+        2
+    );
+}
