@@ -41,6 +41,16 @@ pub fn list_by_plan(conn: &Connection, plan: PlanVersionId) -> HubResult<Vec<Tas
     Ok(rows)
 }
 
+/// All tasks in one state (e.g. the review queue).
+pub fn list_by_state(conn: &Connection, state: TaskState) -> HubResult<Vec<Task>> {
+    let sql = format!("SELECT {COLUMNS} FROM tasks WHERE state = ?1 ORDER BY updated_at, id");
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt
+        .query_map([state.as_str()], task_from_row)?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
 /// The plan version a task belongs to.
 pub fn plan_version_of_task(conn: &Connection, task: TaskId) -> HubResult<Option<PlanVersionId>> {
     let raw: Option<String> = conn

@@ -323,3 +323,29 @@ to the owner instead of being decided here.
 - `available_tasks` filters to pending tasks with dependencies approved +
   merged, an active project, no contended lock, and (for agent callers) enough
   tier and declared capabilities.
+
+## P2-9 Evidence, review & escalation
+
+- Evidence payloads are capped at 64 KiB and stored as canonical compact JSON;
+  the checksum is the SHA-256 of those exact bytes. Records are append-only
+  (database triggers); corrections are new records.
+- Fencing is checked before an evidence row is written, so a zombie agent
+  cannot leave evidence behind. `post_evidence` then applies the
+  `post_evidence` transition and runs the structural validator. A validation
+  failure still keeps the (append-only) evidence, returns the task to
+  `in_progress` and surfaces `evidence.invalid` with the missing kinds.
+- `StructuralEvidenceValidator` only checks presence: every `required_evidence`
+  kind needs at least one record on the latest attempt. Content/anti-fake
+  analysis is Phase 3.
+- `post_review` requires the inspected evidence ids+checksums to equal the
+  latest evidence set exactly (`review.stale_evidence`). The review row is
+  inserted by `apply_event` in the same transaction as the transition, so a
+  rejected review (e.g. self-review) leaves no row.
+- A rejection that does not escalate grants the worker a fresh lease and a new
+  attempt so it can fix and resubmit. The third rejection blocks the task and
+  opens a `leader`-level escalation in the same transaction.
+- Human escalation actions: `reset_counter` (counter 0), `reassign` (unassign,
+  resume to pending), `cancel_hold`, and `amend_feedback` (notes only, task
+  stays blocked). Every action except `amend_feedback` resumes the task.
+- Approval triggers the merge gate when the task has a branch; a merge failure
+  is logged and does not undo the approval (it can be retried).

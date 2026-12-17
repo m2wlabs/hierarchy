@@ -27,6 +27,10 @@ pub mod codes {
     pub const GIT_TIMEOUT: &str = "git.timeout";
     pub const MERGE_FAILED: &str = "merge.failed";
     pub const LOCK_CONTENDED: &str = "lock.contended";
+    pub const REVIEW_STALE_EVIDENCE: &str = "review.stale_evidence";
+    pub const EVIDENCE_INVALID: &str = "evidence.invalid";
+    pub const ESCALATION_NOT_FOUND: &str = "escalation.not_found";
+    pub const ESCALATION_NOT_OPEN: &str = "escalation.not_open";
     pub const TASK_NOT_FOUND: &str = "task.not_found";
     pub const TASK_ILLEGAL_TRANSITION: &str = "state.illegal_transition";
     pub const TASK_STATE_CONFLICT: &str = "state.conflict";
@@ -133,6 +137,21 @@ pub enum HubError {
         holder_task_id: String,
     },
 
+    #[error("review for task {task_id} does not match the latest evidence set")]
+    ReviewStaleEvidence { task_id: String },
+
+    #[error("task {task_id} is missing required evidence: {missing:?}")]
+    EvidenceInvalid {
+        task_id: String,
+        missing: Vec<String>,
+    },
+
+    #[error("escalation not found: {id}")]
+    EscalationNotFound { id: String },
+
+    #[error("escalation is not open: {id}")]
+    EscalationNotOpen { id: String },
+
     #[error("task not found: {id}")]
     TaskNotFound { id: String },
 
@@ -230,6 +249,10 @@ impl HubError {
             HubError::GitTimeout { .. } => codes::GIT_TIMEOUT,
             HubError::MergeFailed { .. } => codes::MERGE_FAILED,
             HubError::LockContended { .. } => codes::LOCK_CONTENDED,
+            HubError::ReviewStaleEvidence { .. } => codes::REVIEW_STALE_EVIDENCE,
+            HubError::EvidenceInvalid { .. } => codes::EVIDENCE_INVALID,
+            HubError::EscalationNotFound { .. } => codes::ESCALATION_NOT_FOUND,
+            HubError::EscalationNotOpen { .. } => codes::ESCALATION_NOT_OPEN,
             HubError::TaskNotFound { .. } => codes::TASK_NOT_FOUND,
             HubError::IllegalTransition { .. } => codes::TASK_ILLEGAL_TRANSITION,
             HubError::StateConflict { .. } => codes::TASK_STATE_CONFLICT,

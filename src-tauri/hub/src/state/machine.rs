@@ -33,6 +33,9 @@ pub struct EventInput {
     pub fencing_token: Option<i64>,
     pub head_commit: Option<String>,
     pub diagnostic_json: Option<String>,
+    /// Reviewer feedback and inspected evidence, stored with the review row.
+    pub review_feedback: Option<String>,
+    pub inspected_json: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -47,6 +50,8 @@ pub struct TaskTransitionResult {
     pub advance: AdvanceReport,
     /// Present when the event granted a lease (claim).
     pub lease: Option<LeaseGrant>,
+    /// Present when the event recorded a review (approve/reject).
+    pub review_id: Option<crate::ids::ReviewId>,
 }
 
 impl Hub {
@@ -124,6 +129,7 @@ impl Hub {
 
             let from = task.state;
             let mut lease_grant: Option<LeaseGrant> = None;
+            let mut review_id: Option<crate::ids::ReviewId> = None;
             match event {
                 TaskEvent::Claim => {
                     let agent_id = agent_id_of(actor)?;
@@ -166,11 +172,29 @@ impl Hub {
                     repo::close_attempt(tx, task_id, "submitted_for_review", None, None, now)?;
                     lease::release_in_tx(tx, task_id, "submitted_for_review", now)?;
                 }
-                TaskEvent::Reject => {
-                    task.rejection_count += 1;
-                }
-                TaskEvent::Approve => {
-                    task.merge_status = MergeStatus::Pending;
+                TaskEvent::Reject | TaskEvent::Approve => {
+                    if event == TaskEvent::Reject {
+                        task.rejection_count += 1;
+                    } else {
+                        task.merge_status = MergeStatus::Pending;
+                    }
+                    // The review row commits with the transition (D10).
+                    let id = crate::ids::ReviewId::new();
+                    tx.execute(
+                        "INSERT INTO reviews
+                            (id, task_id, reviewer_agent_id, decision, feedback, inspected_json, created_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                        rusqlite::params![
+                            id.to_string(),
+                            task_id.to_string(),
+                            actor.id_str(),
+                            if event == TaskEvent::Approve { "approved" } else { "rejected" },
+                            input.review_feedback,
+                            input.inspected_json.clone().unwrap_or_else(|| "[]".to_string()),
+                            now
+                        ],
+                    )?;
+                    review_id = Some(id);
                 }
                 TaskEvent::MergeOk => {
                     task.merge_status = MergeStatus::Merged;
@@ -213,9 +237,32 @@ impl Hub {
                 }
                 _ => {}
             }
+            if event == TaskEvent::Reject
+                && to == TaskState::InProgress
+                && let Some(agent_id) = task.assigned_agent_id
+            {
+                // Hand the worker a fresh lease so it can fix and resubmit.
+                lease_grant = Some(lease::grant_in_tx(tx, task_id, agent_id, now)?);
+                repo::open_attempt(
+                    tx,
+                    task_id,
+                    agent_id.to_string().as_str(),
+                    task.base_commit.as_deref(),
+                    now,
+                )?;
+            }
             if to == TaskState::Blocked && event == TaskEvent::Reject {
                 task.block_reason = Some("escalated".into());
                 task.resume_to = Some(from);
+                tx.execute(
+                    "INSERT INTO escalations (id, task_id, level, status, created_at)
+                     VALUES (?1, ?2, 'leader', 'open', ?3)",
+                    rusqlite::params![
+                        crate::ids::EscalationId::new().to_string(),
+                        task_id.to_string(),
+                        now
+                    ],
+                )?;
             }
 
             task.state = to;
@@ -274,6 +321,7 @@ impl Hub {
                 transition_id,
                 advance,
                 lease: lease_grant,
+                review_id,
             })
         })?;
 
@@ -311,6 +359,14 @@ impl Hub {
                     json!({}),
                 ));
             }
+            TaskEvent::Reject if result.to == TaskState::Blocked => {
+                self.events().publish(HubEvent::new(
+                    now,
+                    "escalation.opened",
+                    EntityRef::new("task", task_id.to_string()),
+                    json!({ "level": "leader" }),
+                ));
+            }
             _ => {}
         }
 
@@ -327,7 +383,7 @@ impl Hub {
 /// A caller that presents a token is checked against the lease first, so a
 /// zombie from an expired lease gets `lease.stale`. A caller with no token is
 /// checked as a holder first, so a foreign agent gets `lease.not_held`.
-fn ensure_agent_mutation(
+pub(crate) fn ensure_agent_mutation(
     conn: &rusqlite::Connection,
     task: &Task,
     actor: &Actor,
