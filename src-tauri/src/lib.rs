@@ -57,6 +57,26 @@ pub fn run() {
                 }
             });
 
+            // Background lease sweeper: expired claims are reclaimed.
+            let sweeper = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    let seconds = {
+                        let hub = sweeper.state::<hierarchy_hub::Hub>();
+                        hierarchy_hub::lease::sweep_interval(&hub)
+                    };
+                    tokio::time::sleep(std::time::Duration::from_secs(seconds)).await;
+                    let now = hierarchy_hub::clock::SystemClock::unix_ms();
+                    let outcome = {
+                        let hub = sweeper.state::<hierarchy_hub::Hub>();
+                        hierarchy_hub::lease::sweep(&hub, now)
+                    };
+                    if let Err(err) = outcome {
+                        tracing::warn!(error = %err, "lease sweep failed");
+                    }
+                }
+            });
+
             // Only show the window once the Hub is up.
             if let Some(window) = app.get_webview_window("main") {
                 window.show()?;

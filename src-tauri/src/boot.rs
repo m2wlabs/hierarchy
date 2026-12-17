@@ -50,5 +50,12 @@ pub fn start(app: &tauri::App) -> Result<Hub, Box<dyn std::error::Error>> {
 
     // 5. The Hub itself.
     let hub = Hub::new(db, Arc::new(SystemClock), Box::new(secrets), data_dir);
+
+    // 6. Crash recovery: reclaim expired leases, reconcile worktrees, report
+    //    inconsistent tasks. Nothing is silently fixed.
+    let report = hierarchy_hub::lease::recover(&hub)?;
+    if !report.orphan_worktrees.is_empty() || !report.inconsistent_tasks.is_empty() {
+        tracing::warn!(?report, "recovery found issues that need human attention");
+    }
     Ok(hub)
 }

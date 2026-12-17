@@ -17,6 +17,7 @@ use crate::audit::{self, AuditEntry};
 use crate::error::{HubError, HubResult};
 use crate::events::{EntityRef, HubEvent};
 use crate::ids::{AgentId, ProjectId, TaskId};
+use crate::lease::{self, LeaseGrant};
 use crate::settings::{self, Scope};
 use crate::task::{MergeStatus, Task, repo};
 
@@ -28,6 +29,10 @@ pub struct EventInput {
     pub resume_to: Option<TaskState>,
     pub merge_commit: Option<String>,
     pub changed_files: Vec<String>,
+    /// Required from agents for start/post_evidence/release (fencing).
+    pub fencing_token: Option<i64>,
+    pub head_commit: Option<String>,
+    pub diagnostic_json: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -40,6 +45,8 @@ pub struct TaskTransitionResult {
     pub event: TaskEvent,
     pub transition_id: i64,
     pub advance: AdvanceReport,
+    /// Present when the event granted a lease (claim).
+    pub lease: Option<LeaseGrant>,
 }
 
 impl Hub {
@@ -52,6 +59,11 @@ impl Hub {
         input: EventInput,
     ) -> HubResult<TaskTransitionResult> {
         let now = self.clock().now_ms();
+
+        // Lazily reclaim expired leases before a claim is evaluated.
+        if event == TaskEvent::Claim {
+            lease::sweep(self, now)?;
+        }
 
         let result = self.db().write(|tx| {
             let mut task = repo::get(tx, task_id)?.ok_or_else(|| HubError::TaskNotFound {
@@ -68,10 +80,10 @@ impl Hub {
                     guards::ensure_agent_qualified(tx, &task, actor)?;
                 }
                 TaskEvent::Start | TaskEvent::PostEvidence => {
-                    guards::ensure_lease_holder(&task, actor)?;
+                    ensure_agent_mutation(tx, &task, actor, input.fencing_token)?;
                 }
                 TaskEvent::Release if actor.is_agent() => {
-                    guards::ensure_lease_holder(&task, actor)?;
+                    ensure_agent_mutation(tx, &task, actor, input.fencing_token)?;
                 }
                 TaskEvent::Approve | TaskEvent::Reject => {
                     guards::ensure_reviewer_eligible(tx, &task, actor)?;
@@ -93,12 +105,40 @@ impl Hub {
             })?;
 
             let from = task.state;
+            let mut lease_grant: Option<LeaseGrant> = None;
             match event {
                 TaskEvent::Claim => {
-                    task.assigned_agent_id = Some(agent_id_of(actor)?);
+                    let agent_id = agent_id_of(actor)?;
+                    task.assigned_agent_id = Some(agent_id);
+                    lease_grant = Some(lease::grant_in_tx(tx, task_id, agent_id, now)?);
+                    repo::open_attempt(
+                        tx,
+                        task_id,
+                        agent_id.to_string().as_str(),
+                        task.base_commit.as_deref(),
+                        now,
+                    )?;
                 }
-                TaskEvent::Release | TaskEvent::LeaseExpired => {
+                TaskEvent::Release => {
                     task.assigned_agent_id = None;
+                    repo::close_attempt(tx, task_id, "released", None, None, now)?;
+                    lease::release_in_tx(tx, task_id, "released", now)?;
+                }
+                TaskEvent::LeaseExpired => {
+                    task.assigned_agent_id = None;
+                    repo::close_attempt(
+                        tx,
+                        task_id,
+                        "lease_expired",
+                        input.head_commit.as_deref(),
+                        input.diagnostic_json.as_deref(),
+                        now,
+                    )?;
+                    lease::release_in_tx(tx, task_id, "expired", now)?;
+                }
+                TaskEvent::ValidationPassed => {
+                    repo::close_attempt(tx, task_id, "submitted_for_review", None, None, now)?;
+                    lease::release_in_tx(tx, task_id, "submitted_for_review", now)?;
                 }
                 TaskEvent::Reject => {
                     task.rejection_count += 1;
@@ -194,6 +234,7 @@ impl Hub {
                 event,
                 transition_id,
                 advance,
+                lease: lease_grant,
             })
         })?;
 
@@ -240,6 +281,43 @@ impl Hub {
 
         Ok(result)
     }
+}
+
+/// Agent mutations must satisfy both the holder check and fencing.
+///
+/// A caller that presents a token is checked against the lease first, so a
+/// zombie from an expired lease gets `lease.stale`. A caller with no token is
+/// checked as a holder first, so a foreign agent gets `lease.not_held`.
+fn ensure_agent_mutation(
+    conn: &rusqlite::Connection,
+    task: &Task,
+    actor: &Actor,
+    presented: Option<i64>,
+) -> HubResult<()> {
+    if presented.is_some() {
+        ensure_fencing_token(conn, task.id, presented)?;
+        guards::ensure_lease_holder(task, actor)
+    } else {
+        guards::ensure_lease_holder(task, actor)?;
+        ensure_fencing_token(conn, task.id, None)
+    }
+}
+
+/// Agent mutations must present the active lease's fencing token.
+fn ensure_fencing_token(
+    conn: &rusqlite::Connection,
+    task_id: TaskId,
+    presented: Option<i64>,
+) -> HubResult<()> {
+    let active = lease::active_for_task(conn, task_id)?.ok_or_else(|| HubError::LeaseNotFound {
+        task_id: task_id.to_string(),
+    })?;
+    if presented != Some(active.fencing_token) {
+        return Err(HubError::LeaseStale {
+            task_id: task_id.to_string(),
+        });
+    }
+    Ok(())
 }
 
 fn agent_id_of(actor: &Actor) -> HubResult<AgentId> {

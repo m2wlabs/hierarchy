@@ -32,6 +32,9 @@ pub mod codes {
     pub const TASK_TIER_TOO_LOW: &str = "task.tier_too_low";
     pub const TASK_CAPABILITY_MISSING: &str = "task.capability_missing";
     pub const LEASE_NOT_HELD: &str = "lease.not_held";
+    pub const LEASE_NOT_FOUND: &str = "lease.not_found";
+    pub const LEASE_STALE: &str = "lease.stale";
+    pub const LEASE_RENEWAL_LIMIT: &str = "lease.renewal_limit";
     pub const REVIEW_SELF: &str = "review.self_review";
     pub const REVIEW_NOT_ELIGIBLE: &str = "review.not_eligible";
     pub const PROJECT_NOT_ACTIVE: &str = "project.not_active";
@@ -154,6 +157,15 @@ pub enum HubError {
     #[error("agent does not hold the lease for task {task_id}")]
     LeaseNotHeld { task_id: String },
 
+    #[error("task {task_id} has no active lease")]
+    LeaseNotFound { task_id: String },
+
+    #[error("the fencing token for task {task_id} is stale (lease expired or was re-claimed)")]
+    LeaseStale { task_id: String },
+
+    #[error("task {task_id} lease reached its renewal limit")]
+    LeaseRenewalLimit { task_id: String },
+
     #[error("agent worked on task {task_id} and cannot review it")]
     SelfReview { task_id: String },
 
@@ -208,6 +220,9 @@ impl HubError {
             HubError::TierTooLow { .. } => codes::TASK_TIER_TOO_LOW,
             HubError::CapabilityMissing { .. } => codes::TASK_CAPABILITY_MISSING,
             HubError::LeaseNotHeld { .. } => codes::LEASE_NOT_HELD,
+            HubError::LeaseNotFound { .. } => codes::LEASE_NOT_FOUND,
+            HubError::LeaseStale { .. } => codes::LEASE_STALE,
+            HubError::LeaseRenewalLimit { .. } => codes::LEASE_RENEWAL_LIMIT,
             HubError::SelfReview { .. } => codes::REVIEW_SELF,
             HubError::ReviewerNotEligible { .. } => codes::REVIEW_NOT_ELIGIBLE,
             HubError::ProjectNotActive { .. } => codes::PROJECT_NOT_ACTIVE,

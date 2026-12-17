@@ -137,6 +137,68 @@ pub fn has_evidence(conn: &Connection, task: TaskId) -> HubResult<bool> {
     Ok(count > 0)
 }
 
+/// Open an attempt for the current claim. Returns the attempt id.
+pub fn open_attempt(
+    tx: &Transaction<'_>,
+    task: TaskId,
+    agent_id: &str,
+    base_commit: Option<&str>,
+    now: i64,
+) -> HubResult<String> {
+    let attempt_no: i64 = tx.query_row(
+        "SELECT coalesce(max(attempt_no), 0) + 1 FROM task_attempts WHERE task_id = ?1",
+        [task.to_string()],
+        |row| row.get(0),
+    )?;
+    let id = crate::ids::AttemptId::new().to_string();
+    tx.execute(
+        "INSERT INTO task_attempts
+            (id, task_id, attempt_no, agent_id, started_at, base_commit)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![id, task.to_string(), attempt_no, agent_id, now, base_commit],
+    )?;
+    Ok(id)
+}
+
+/// Id and number of the still-open attempt, if any.
+pub fn open_attempt_of(conn: &Connection, task: TaskId) -> HubResult<Option<(String, i64)>> {
+    Ok(conn
+        .query_row(
+            "SELECT id, attempt_no FROM task_attempts
+             WHERE task_id = ?1 AND ended_at IS NULL
+             ORDER BY attempt_no DESC LIMIT 1",
+            [task.to_string()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?)
+}
+
+/// Close the open attempt with its outcome and diagnostics.
+pub fn close_attempt(
+    tx: &Transaction<'_>,
+    task: TaskId,
+    end_reason: &str,
+    head_commit: Option<&str>,
+    diagnostic_json: Option<&str>,
+    now: i64,
+) -> HubResult<()> {
+    tx.execute(
+        "UPDATE task_attempts
+         SET ended_at = ?2, end_reason = ?3,
+             head_commit = coalesce(?4, head_commit),
+             diagnostic_json = coalesce(?5, diagnostic_json)
+         WHERE task_id = ?1 AND ended_at IS NULL",
+        params![
+            task.to_string(),
+            now,
+            end_reason,
+            head_commit,
+            diagnostic_json
+        ],
+    )?;
+    Ok(())
+}
+
 /// One row of the transition history.
 pub struct Transition<'a> {
     pub task_id: TaskId,

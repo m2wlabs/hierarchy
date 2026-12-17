@@ -112,6 +112,10 @@ id_newtype!(
     LeaseId
 );
 id_newtype!(
+    /// A task attempt (one agent's run at a task).
+    AttemptId
+);
+id_newtype!(
     /// An evidence record.
     EvidenceId
 );

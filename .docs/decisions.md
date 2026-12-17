@@ -246,3 +246,25 @@ to the owner instead of being decided here.
   `trust_state='revoked'`; the agent row stays for history.
 - `authenticate()` updates `last_seen_at` and returns the `Actor` (tier from
   the agent row). Phase 2 stores declared capabilities only; probing is Phase 4.
+
+## P2-5 Leases, fencing & recovery
+
+- A claim grants a lease (fencing token = per-task max + 1) and opens a
+  `task_attempts` row inside the same transaction. Agent mutations
+  (`start`, `post_evidence`, `release`) must present the fencing token;
+  `validation_passed` releases the lease and closes the attempt.
+- Error semantics: a caller that presents a token is fenced first
+  (`lease.stale` for zombies), a caller with no token is holder-checked first
+  (`lease.not_held` for foreign agents).
+- `renew` is not a state transition: it extends `expires_at` from now, is
+  capped by `agents.lease_max_renewals`, and is audited/evented separately.
+- Settings keys: `agents.lease_duration_minutes` (30),
+  `agents.lease_max_renewals` (8), `agents.lease_sweep_seconds` (15).
+- `lease::sweep(hub, now)` is a plain deterministic function (tests drive it
+  with `FakeClock`); the shell runs it on a tokio interval and claims sweep
+  lazily first. Expiry commits uncommitted worktree work as
+  `WIP: lease expired (attempt N)` and records head commit + diff stat in the
+  attempt's diagnostics; the next claimant continues the same branch and gets
+  a new attempt number.
+- Startup recovery reports orphan worktrees and tasks whose stored state does
+  not match their latest transition. It never deletes or "fixes" anything.

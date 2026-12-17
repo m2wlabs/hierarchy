@@ -6,22 +6,28 @@ use serde_json::json;
 use super::*;
 use crate::Hub;
 use crate::actor::Actor;
-use crate::clock::FakeClock;
+use crate::clock::{Clock, FakeClock};
 use crate::db::Db;
 use crate::ids::{AgentId, PlanVersionId, ProjectId, TaskId, WorkspaceId};
 use crate::plan::{self, PlanDraft};
 use crate::security::{MemoryStore, Secret};
 use crate::tier::Tier;
 
-fn test_hub() -> Hub {
+fn test_hub_with_clock() -> (Hub, Arc<FakeClock>) {
     let db = Db::open_in_memory(&Secret::new([5u8; 32])).unwrap();
     db.migrate(0).unwrap();
-    Hub::new(
+    let clock = Arc::new(FakeClock::new(10_000));
+    let hub = Hub::new(
         db,
-        Arc::new(FakeClock::new(10_000)),
+        clock.clone(),
         Box::new(MemoryStore::new()),
         std::env::temp_dir(),
-    )
+    );
+    (hub, clock)
+}
+
+fn test_hub() -> Hub {
+    test_hub_with_clock().0
 }
 
 fn seed_project(hub: &Hub) -> ProjectId {
@@ -150,6 +156,21 @@ fn force_state(hub: &Hub, task: TaskId, state: &str, merge: &str) {
         .unwrap();
 }
 
+fn claim(hub: &Hub, task: TaskId, actor: &Actor) -> i64 {
+    apply(hub, task, TaskEvent::Claim, actor, EventInput::default())
+        .unwrap()
+        .lease
+        .expect("claim grants a lease")
+        .fencing_token
+}
+
+fn with_token(token: i64) -> EventInput {
+    EventInput {
+        fencing_token: Some(token),
+        ..Default::default()
+    }
+}
+
 fn worker(hub: &Hub) -> (Actor, AgentId) {
     let id = register_agent(hub, Tier::Worker, &[]);
     (Actor::agent(id.to_string(), Tier::Worker), id)
@@ -167,21 +188,14 @@ fn claim_start_evidence_validation_lifecycle() {
     let (worker_actor, _) = worker(&hub);
     let repo_init = task_id(&hub, "Initialise repository");
 
-    apply(
-        &hub,
-        repo_init,
-        TaskEvent::Claim,
-        &worker_actor,
-        EventInput::default(),
-    )
-    .unwrap();
+    let token = claim(&hub, repo_init, &worker_actor);
     assert_eq!(task_state(&hub, repo_init), TaskState::Claimed);
     apply(
         &hub,
         repo_init,
         TaskEvent::Start,
         &worker_actor,
-        EventInput::default(),
+        with_token(token),
     )
     .unwrap();
     assert_eq!(task_state(&hub, repo_init), TaskState::InProgress);
@@ -190,7 +204,7 @@ fn claim_start_evidence_validation_lifecycle() {
         repo_init,
         TaskEvent::PostEvidence,
         &worker_actor,
-        EventInput::default(),
+        with_token(token),
     )
     .unwrap();
     assert_eq!(task_state(&hub, repo_init), TaskState::EvidencePosted);
@@ -286,10 +300,10 @@ fn only_the_lease_holder_can_start_or_post_evidence() {
     let (other, _) = worker(&hub);
     let task = task_id(&hub, "Initialise repository");
 
-    apply(&hub, task, TaskEvent::Claim, &holder, EventInput::default()).unwrap();
+    let token = claim(&hub, task, &holder);
     let err = apply(&hub, task, TaskEvent::Start, &other, EventInput::default()).unwrap_err();
     assert_eq!(err.code(), crate::error::codes::LEASE_NOT_HELD);
-    apply(&hub, task, TaskEvent::Start, &holder, EventInput::default()).unwrap();
+    apply(&hub, task, TaskEvent::Start, &holder, with_token(token)).unwrap();
 }
 
 #[test]
@@ -300,16 +314,9 @@ fn self_review_is_rejected() {
     let author_actor = Actor::agent(author.to_string(), Tier::Leader);
     let task = task_id(&hub, "Initialise repository");
 
-    apply(
-        &hub,
-        task,
-        TaskEvent::Claim,
-        &author_actor,
-        EventInput::default(),
-    )
-    .unwrap();
+    let token = claim(&hub, task, &author_actor);
     for event in [TaskEvent::Start, TaskEvent::PostEvidence] {
-        apply(&hub, task, event, &author_actor, EventInput::default()).unwrap();
+        apply(&hub, task, event, &author_actor, with_token(token)).unwrap();
     }
     apply(
         &hub,
@@ -339,6 +346,7 @@ fn self_review_is_rejected() {
         EventInput::default(),
     )
     .unwrap();
+    assert_eq!(task_state(&hub, task), TaskState::Approved);
 }
 
 #[test]
@@ -348,14 +356,7 @@ fn optimistic_concurrency_rejects_stale_versions() {
     let (worker_actor, _) = worker(&hub);
     let task = task_id(&hub, "Initialise repository");
 
-    apply(
-        &hub,
-        task,
-        TaskEvent::Claim,
-        &worker_actor,
-        EventInput::default(),
-    )
-    .unwrap();
+    let token = claim(&hub, task, &worker_actor);
     let err = apply(
         &hub,
         task,
@@ -363,6 +364,7 @@ fn optimistic_concurrency_rejects_stale_versions() {
         &worker_actor,
         EventInput {
             expected_version: Some(0),
+            fencing_token: Some(token),
             ..Default::default()
         },
     )
@@ -376,6 +378,7 @@ fn optimistic_concurrency_rejects_stale_versions() {
         &worker_actor,
         EventInput {
             expected_version: Some(1),
+            fencing_token: Some(token),
             ..Default::default()
         },
     )
@@ -389,20 +392,13 @@ fn illegal_transitions_are_typed() {
     let (worker_actor, _) = worker(&hub);
     let task = task_id(&hub, "Initialise repository");
 
-    apply(
-        &hub,
-        task,
-        TaskEvent::Claim,
-        &worker_actor,
-        EventInput::default(),
-    )
-    .unwrap();
+    let token = claim(&hub, task, &worker_actor);
     apply(
         &hub,
         task,
         TaskEvent::Start,
         &worker_actor,
-        EventInput::default(),
+        with_token(token),
     )
     .unwrap();
 
@@ -412,7 +408,7 @@ fn illegal_transitions_are_typed() {
         task,
         TaskEvent::Start,
         &worker_actor,
-        EventInput::default(),
+        with_token(token),
     )
     .unwrap_err();
     assert_eq!(err.code(), crate::error::codes::TASK_ILLEGAL_TRANSITION);
@@ -561,4 +557,118 @@ fn approved_task_without_evidence_blocks_stage_completion() {
     // Stage 1 exit criteria are typed and satisfied, but approved tasks have no
     // evidence records yet, so the stage must not complete.
     assert!(report.stages_completed.is_empty());
+}
+
+#[test]
+fn zombie_agent_cannot_write_after_reclaim() {
+    let (hub, clock) = test_hub_with_clock();
+    seed_locked_plan(&hub);
+    let (a, _) = worker(&hub);
+    let (b, _) = worker(&hub);
+    let task = task_id(&hub, "Initialise repository");
+
+    let token_a = claim(&hub, task, &a);
+
+    // Lease expires and is swept; B re-claims.
+    clock.advance(31 * 60_000);
+    let expired = crate::lease::sweep(&hub, clock.now_ms()).unwrap();
+    assert_eq!(expired, vec![task]);
+    assert_eq!(task_state(&hub, task), TaskState::Pending);
+
+    let token_b = claim(&hub, task, &b);
+    assert_ne!(token_a, token_b);
+
+    // A is a zombie: its old fencing token must be rejected.
+    let err = apply(&hub, task, TaskEvent::Start, &a, with_token(token_a)).unwrap_err();
+    assert_eq!(err.code(), crate::error::codes::LEASE_STALE);
+    let err = apply(&hub, task, TaskEvent::PostEvidence, &a, with_token(token_a)).unwrap_err();
+    assert_eq!(err.code(), crate::error::codes::LEASE_STALE);
+
+    // B can proceed.
+    apply(&hub, task, TaskEvent::Start, &b, with_token(token_b)).unwrap();
+}
+
+#[test]
+fn renewal_is_bounded_and_fenced() {
+    let (hub, clock) = test_hub_with_clock();
+    seed_locked_plan(&hub);
+    let (worker_actor, _) = worker(&hub);
+    let task = task_id(&hub, "Initialise repository");
+    crate::settings::set(
+        &hub,
+        crate::settings::Scope::Computer,
+        None,
+        crate::lease::LEASE_MAX_RENEWALS_KEY,
+        json!(2),
+    )
+    .unwrap();
+
+    let token = claim(&hub, task, &worker_actor);
+    let first = crate::lease::renew(&hub, task, token, &worker_actor).unwrap();
+    assert_eq!(first.renewals, 1);
+    clock.advance(1_000);
+    let second = crate::lease::renew(&hub, task, token, &worker_actor).unwrap();
+    assert_eq!(second.renewals, 2);
+
+    let err = crate::lease::renew(&hub, task, token, &worker_actor).unwrap_err();
+    assert_eq!(err.code(), crate::error::codes::LEASE_RENEWAL_LIMIT);
+
+    // Wrong fencing token is stale.
+    let err = crate::lease::renew(&hub, task, token + 99, &worker_actor).unwrap_err();
+    assert_eq!(err.code(), crate::error::codes::LEASE_STALE);
+}
+
+#[test]
+fn expiry_closes_the_attempt_with_diagnostics() {
+    let (hub, clock) = test_hub_with_clock();
+    seed_locked_plan(&hub);
+    let (worker_actor, _) = worker(&hub);
+    let task = task_id(&hub, "Initialise repository");
+    claim(&hub, task, &worker_actor);
+
+    clock.advance(31 * 60_000);
+    crate::lease::sweep(&hub, clock.now_ms()).unwrap();
+
+    hub.db()
+        .read(|conn| {
+            let (attempt_no, ended, reason, diagnostic): (
+                i64,
+                Option<i64>,
+                Option<String>,
+                String,
+            ) = conn.query_row(
+                "SELECT attempt_no, ended_at, end_reason, diagnostic_json FROM task_attempts
+                     WHERE task_id = ?1 ORDER BY attempt_no DESC LIMIT 1",
+                [task.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )?;
+            assert_eq!(attempt_no, 1);
+            assert!(ended.is_some());
+            assert_eq!(reason.as_deref(), Some("lease_expired"));
+            assert!(diagnostic.contains("attemptNo"));
+            Ok(())
+        })
+        .unwrap();
+
+    // The next claimant continues from a fresh attempt.
+    claim(&hub, task, &worker_actor);
+    hub.db()
+        .read(|conn| {
+            let max: i64 = conn.query_row(
+                "SELECT max(attempt_no) FROM task_attempts WHERE task_id = ?1",
+                [task.to_string()],
+                |row| row.get(0),
+            )?;
+            assert_eq!(max, 2);
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn recovery_reports_a_clean_state() {
+    let (hub, _clock) = test_hub_with_clock();
+    seed_locked_plan(&hub);
+    let report = crate::lease::recover(&hub).unwrap();
+    assert_eq!(report, crate::lease::RecoveryReport::default());
 }
