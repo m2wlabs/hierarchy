@@ -123,6 +123,14 @@ id_newtype!(
     /// An escalation row.
     EscalationId
 );
+id_newtype!(
+    /// A graph node (blueprint or live codebase map).
+    GraphNodeId
+);
+id_newtype!(
+    /// A graph edge.
+    GraphEdgeId
+);
 
 #[cfg(test)]
 mod tests {

@@ -72,3 +72,18 @@ to the owner instead of being decided here.
   extended (P1-4 adds the rest of the Phase 1 schema). After that it is frozen.
 - **Wrong key/corrupt file** is detected by the first query after `PRAGMA key`
   (`SQLITE_NOTADB` -> `db.wrong_key`); no panic, no file modification.
+
+## P1-4 Phase 1 schema
+
+- `workspaces.name` is `COLLATE NOCASE UNIQUE`; the service also trims and
+  length-checks before insert.
+- `settings` keeps `scope_id NULL` for computer scope as specified, but SQLite
+  treats NULLs as distinct in a PRIMARY KEY, so a unique expression index
+  `(scope, ifnull(scope_id,''), key)` enforces real uniqueness.
+- `audit_log` deliberately has **no foreign keys** to workspaces/projects: the
+  ledger must never fail to append or lose rows because an entity reference is
+  gone. It is append-only by design (triggers in P1-5).
+- `graph_nodes`/`graph_edges` use `ON DELETE RESTRICT`; deleting a node that is
+  still a parent or still has edges fails with `graph.node_in_use`.
+- Graph repository lives in `graph/repo.rs` and takes `&Connection`; a
+  `&Transaction` derefs to it, so it composes with `Db::write`.

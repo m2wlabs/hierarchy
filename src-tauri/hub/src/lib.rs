@@ -6,6 +6,7 @@
 pub mod clock;
 pub mod db;
 pub mod error;
+pub mod graph;
 pub mod ids;
 pub mod logging;
 pub mod security;

@@ -14,6 +14,9 @@ pub mod codes {
     pub const KEYCHAIN_UNAVAILABLE: &str = "keychain.unavailable";
     pub const KEYCHAIN_CORRUPT: &str = "keychain.corrupt";
     pub const KEYCHAIN_MISSING_KEY: &str = "keychain.missing_key";
+    pub const GRAPH_NODE_NOT_FOUND: &str = "graph.node_not_found";
+    pub const GRAPH_EDGE_NOT_FOUND: &str = "graph.edge_not_found";
+    pub const GRAPH_NODE_IN_USE: &str = "graph.node_in_use";
     pub const INTERNAL: &str = "internal";
 }
 
@@ -56,6 +59,15 @@ pub enum HubError {
     #[error("migration {version} ({name}) was modified after being applied; refusing to start")]
     MigrationChecksum { version: i64, name: String },
 
+    #[error("graph node not found: {id}")]
+    GraphNodeNotFound { id: String },
+
+    #[error("graph edge not found: {id}")]
+    GraphEdgeNotFound { id: String },
+
+    #[error("graph node is still referenced and cannot be deleted: {id}")]
+    GraphNodeInUse { id: String },
+
     #[error("internal error: {message}")]
     Internal { message: String },
 }
@@ -71,6 +83,9 @@ impl HubError {
             HubError::DbCorrupt { .. } => codes::DB_CORRUPT,
             HubError::DbWrongKey => codes::DB_WRONG_KEY,
             HubError::MigrationChecksum { .. } => codes::DB_MIGRATION_CHECKSUM,
+            HubError::GraphNodeNotFound { .. } => codes::GRAPH_NODE_NOT_FOUND,
+            HubError::GraphEdgeNotFound { .. } => codes::GRAPH_EDGE_NOT_FOUND,
+            HubError::GraphNodeInUse { .. } => codes::GRAPH_NODE_IN_USE,
             HubError::KeychainUnavailable { .. } => codes::KEYCHAIN_UNAVAILABLE,
             HubError::KeychainCorrupt { .. } => codes::KEYCHAIN_CORRUPT,
             HubError::KeychainMissingKey { .. } => codes::KEYCHAIN_MISSING_KEY,
@@ -151,6 +166,9 @@ mod tests {
                 version: 1,
                 name: "x".into(),
             },
+            HubError::GraphNodeNotFound { id: "x".into() },
+            HubError::GraphEdgeNotFound { id: "x".into() },
+            HubError::GraphNodeInUse { id: "x".into() },
             HubError::KeychainUnavailable {
                 message: "x".into(),
             },
