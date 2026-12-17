@@ -418,3 +418,156 @@ fn state_is_untouched_by_record_usage() {
         .unwrap();
     assert_eq!(state.parse::<TaskState>().unwrap(), TaskState::Pending);
 }
+
+fn force_state(hub: &Hub, task: TaskId, state: &str) {
+    hub.db()
+        .write(|tx| {
+            let from: String = tx.query_row(
+                "SELECT state FROM tasks WHERE id = ?1",
+                [task.to_string()],
+                |row| row.get(0),
+            )?;
+            tx.execute(
+                "INSERT INTO task_transitions (task_id, from_state, to_state, event, actor_type, ts)
+                 VALUES (?1, ?2, ?3, 'test_force', 'system', 0)",
+                params![task.to_string(), from, state],
+            )?;
+            tx.execute(
+                "UPDATE tasks SET state = ?2, version = version + 1 WHERE id = ?1",
+                params![task.to_string(), state],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+}
+
+fn task_state(hub: &Hub, task: TaskId) -> TaskState {
+    hub.db()
+        .read(|conn| {
+            Ok(conn.query_row(
+                "SELECT state FROM tasks WHERE id = ?1",
+                [task.to_string()],
+                |row| row.get::<_, String>(0),
+            )?)
+        })
+        .unwrap()
+        .parse()
+        .unwrap()
+}
+
+fn audit_count(hub: &Hub, action: &str) -> i64 {
+    hub.db()
+        .read(|conn| {
+            Ok(conn.query_row(
+                "SELECT count(*) FROM audit_log WHERE action = ?1",
+                [action],
+                |row| row.get(0),
+            )?)
+        })
+        .unwrap()
+}
+
+fn enforced_at(hub: &Hub, budget_id: &str) -> Option<i64> {
+    hub.db()
+        .read(|conn| {
+            Ok(conn.query_row(
+                "SELECT enforced_at FROM budget_alerts WHERE budget_id = ?1 AND threshold_pct = 100",
+                [budget_id],
+                |row| row.get::<_, Option<i64>>(0),
+            )?)
+        })
+        .unwrap()
+}
+
+#[test]
+fn failed_enforcement_is_surfaced_audited_and_retried() {
+    let seeded = seed();
+    let hub = &seeded.hub;
+    let budget = budget(
+        BudgetScope::Task,
+        seeded.task.to_string(),
+        100,
+        OverLimitAction::PauseTask,
+    );
+    let budget_id = budget.id.clone();
+    budget_set(hub, budget).unwrap();
+
+    // A budget pause is illegal on an approved task, so enforcement fails.
+    force_state(hub, seeded.task, "approved");
+    let first = report_usage(hub, usage(&seeded, 100)).unwrap();
+    assert_eq!(first.breaches.len(), 1);
+    assert_eq!(first.enforcement_errors.len(), 1);
+    assert_eq!(first.enforcement_errors[0].budget_id, budget_id);
+    assert!(
+        first.enforcement_errors[0]
+            .error
+            .contains("illegal transition"),
+        "error: {}",
+        first.enforcement_errors[0].error
+    );
+    assert_eq!(audit_count(hub, "budget.enforcement_failed"), 1);
+    assert_eq!(audit_count(hub, "budget.enforced"), 0);
+    assert_eq!(enforced_at(hub, &budget_id), None);
+    assert_eq!(task_state(hub, seeded.task), TaskState::Approved);
+
+    // The breach is still owed, so the next evaluation reports it again.
+    let second = report_usage(hub, usage(&seeded, 0)).unwrap();
+    assert_eq!(second.breaches.len(), 1);
+    assert_eq!(second.enforcement_errors.len(), 1);
+    assert_eq!(audit_count(hub, "budget.enforcement_failed"), 2);
+
+    // Once the task can be paused, the retry succeeds and is audited once.
+    force_state(hub, seeded.task, "in_progress");
+    let third = report_usage(hub, usage(&seeded, 0)).unwrap();
+    assert_eq!(third.breaches.len(), 1);
+    assert!(third.enforcement_errors.is_empty());
+    assert_eq!(task_state(hub, seeded.task), TaskState::Blocked);
+    let (reason, resume_to): (Option<String>, Option<String>) = hub
+        .db()
+        .read(|conn| {
+            Ok(conn.query_row(
+                "SELECT block_reason, resume_to FROM tasks WHERE id = ?1",
+                [seeded.task.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?)
+        })
+        .unwrap();
+    assert_eq!(reason.as_deref(), Some("budget"));
+    assert_eq!(resume_to.as_deref(), Some("pending"));
+    assert!(enforced_at(hub, &budget_id).is_some());
+    assert_eq!(audit_count(hub, "budget.enforced"), 1);
+
+    // Enforced breaches are not reported or applied again.
+    let fourth = report_usage(hub, usage(&seeded, 0)).unwrap();
+    assert!(fourth.breaches.is_empty());
+    assert!(fourth.enforcement_errors.is_empty());
+    assert_eq!(audit_count(hub, "budget.enforced"), 1);
+}
+
+#[test]
+fn pending_enforcement_can_be_retried_without_new_usage() {
+    let seeded = seed();
+    let hub = &seeded.hub;
+    let budget = budget(
+        BudgetScope::Task,
+        seeded.task.to_string(),
+        100,
+        OverLimitAction::PauseTask,
+    );
+    let budget_id = budget.id.clone();
+    budget_set(hub, budget).unwrap();
+    force_state(hub, seeded.task, "approved");
+    let outcome = report_usage(hub, usage(&seeded, 100)).unwrap();
+    assert_eq!(outcome.enforcement_errors.len(), 1);
+
+    force_state(hub, seeded.task, "in_progress");
+    let errors = retry_pending_enforcement(hub, seeded.project).unwrap();
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(task_state(hub, seeded.task), TaskState::Blocked);
+    assert!(enforced_at(hub, &budget_id).is_some());
+
+    // Nothing left to retry.
+    let errors = retry_pending_enforcement(hub, seeded.project).unwrap();
+    assert!(errors.is_empty());
+    assert_eq!(audit_count(hub, "budget.enforced"), 1);
+}

@@ -127,8 +127,21 @@ pub struct UsageOutcome {
     pub cost_micro_usd: i64,
     /// Threshold alerts that fired for the first time.
     pub warnings: Vec<BudgetAlert>,
-    /// 100% breaches that fired for the first time.
+    /// 100% breaches that need their over-limit action applied: newly fired
+    /// breaches and earlier breaches whose enforcement failed.
     pub breaches: Vec<BudgetAlert>,
+    /// Over-limit actions that could not be applied. Each one is audited as
+    /// `budget.enforcement_failed` and retried on the next evaluation.
+    pub enforcement_errors: Vec<BudgetEnforcementError>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BudgetEnforcementError {
+    pub budget_id: String,
+    pub scope: String,
+    pub scope_id: String,
+    pub action: OverLimitAction,
+    pub error: String,
 }
 
 /// Store a usage event and evaluate all applicable budgets, all in one
@@ -156,33 +169,78 @@ pub fn record_usage(hub: &Hub, input: UsageInput) -> HubResult<UsageOutcome> {
 }
 
 /// Record usage and apply any 100% breach actions (pause task/project/notify).
+///
+/// Enforcement is never swallowed: a failure is logged, audited as
+/// `budget.enforcement_failed`, returned in `enforcement_errors`, and the
+/// alert stays unenforced so the next evaluation retries it.
+///
+/// Note: `record_usage` alone does not apply over-limit actions; use this
+/// function (or [`retry_pending_enforcement`]) to enforce breaches.
 pub fn report_usage(hub: &Hub, input: UsageInput) -> HubResult<UsageOutcome> {
     let task_id = input.task_id;
     let project_id = input.project_id;
-    let outcome = record_usage(hub, input)?;
+    let mut outcome = record_usage(hub, input)?;
+    let now = hub.clock().now_ms();
 
     for breach in &outcome.breaches {
-        match breach.action {
-            OverLimitAction::PauseTask => {
-                if let Some(task_id) = task_id {
-                    let _ = hub.apply_event(
-                        task_id,
-                        TaskEvent::BudgetPause,
-                        &crate::actor::Actor::system(),
-                        EventInput {
-                            reason: Some("budget".into()),
-                            ..Default::default()
-                        },
-                    );
-                }
+        match enforce_breach(hub, breach, task_id, project_id) {
+            Ok(()) => {
+                mark_enforced(hub, breach, now)?;
             }
-            OverLimitAction::PauseProject => {
-                let now = hub.clock().now_ms();
-                hub.db().write(|tx| {
-                    tx.execute(
-                        "UPDATE projects SET status = 'paused', paused_reason = 'budget' WHERE id = ?1 AND status = 'active'",
-                        [project_id.to_string()],
-                    )?;
+            Err(err) => {
+                tracing::error!(
+                    budget = %breach.budget_id,
+                    action = breach.action.as_str(),
+                    error = %err,
+                    "budget enforcement failed"
+                );
+                record_enforcement_failure(hub, breach, &err);
+                outcome.enforcement_errors.push(BudgetEnforcementError {
+                    budget_id: breach.budget_id.clone(),
+                    scope: breach.scope.clone(),
+                    scope_id: breach.scope_id.clone(),
+                    action: breach.action,
+                    error: err.to_string(),
+                });
+            }
+        }
+    }
+    Ok(outcome)
+}
+
+/// Apply the over-limit action of one breach.
+fn enforce_breach(
+    hub: &Hub,
+    breach: &BudgetAlert,
+    task_id: Option<TaskId>,
+    project_id: ProjectId,
+) -> HubResult<()> {
+    match breach.action {
+        OverLimitAction::PauseTask => {
+            // A stage/project budget with pause_task and no task context has
+            // nothing to pause; treat it as a no-op.
+            if let Some(task_id) = task_id {
+                hub.apply_event(
+                    task_id,
+                    TaskEvent::BudgetPause,
+                    &crate::actor::Actor::system(),
+                    EventInput {
+                        reason: Some("budget".into()),
+                        ..Default::default()
+                    },
+                )?;
+            }
+            Ok(())
+        }
+        OverLimitAction::PauseProject => {
+            let now = hub.clock().now_ms();
+            hub.db().write(|tx| {
+                let changed = tx.execute(
+                    "UPDATE projects SET status = 'paused', paused_reason = 'budget'
+                     WHERE id = ?1 AND status = 'active'",
+                    [project_id.to_string()],
+                )?;
+                if changed > 0 {
                     audit::append(
                         tx,
                         AuditEntry::new(now, ActorType::System, "project.paused", "project")
@@ -190,46 +248,180 @@ pub fn report_usage(hub: &Hub, input: UsageInput) -> HubResult<UsageOutcome> {
                             .project(project_id)
                             .payload(json!({ "reason": "budget", "budget_id": breach.budget_id })),
                     )?;
-                    Ok(())
-                })?;
-
-                let tasks = hub.db().read(|conn| {
-                    let mut stmt = conn.prepare(
-                        "SELECT t.id FROM tasks t
-                         JOIN phases ph ON ph.id = t.phase_id
-                         JOIN stages s ON s.id = ph.stage_id
-                         JOIN plan_versions pv ON pv.id = s.plan_version_id
-                         WHERE pv.project_id = ?1 AND t.state NOT IN ('approved', 'blocked')",
-                    )?;
-                    let rows = stmt
-                        .query_map([project_id.to_string()], |row| row.get::<_, String>(0))?
-                        .collect::<Result<Vec<_>, _>>()?;
-                    Ok(rows)
-                })?;
-                for raw in tasks {
-                    if let Ok(task_id) = raw.parse::<TaskId>() {
-                        let _ = hub.apply_event(
-                            task_id,
-                            TaskEvent::ProjectPause,
-                            &crate::actor::Actor::system(),
-                            EventInput {
-                                reason: Some("project_paused".into()),
-                                ..Default::default()
-                            },
-                        );
-                    }
                 }
-                hub.events().publish(crate::events::HubEvent::new(
-                    now,
-                    "budget.paused",
-                    crate::events::EntityRef::new("project", project_id.to_string()),
-                    json!({ "budget_id": breach.budget_id }),
-                ));
+                Ok(())
+            })?;
+
+            let tasks: Vec<String> = hub.db().read(|conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT t.id FROM tasks t
+                     JOIN phases ph ON ph.id = t.phase_id
+                     JOIN stages s ON s.id = ph.stage_id
+                     JOIN plan_versions pv ON pv.id = s.plan_version_id
+                     WHERE pv.project_id = ?1 AND t.state NOT IN ('approved', 'blocked')",
+                )?;
+                let rows = stmt
+                    .query_map([project_id.to_string()], |row| row.get::<_, String>(0))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(rows)
+            })?;
+            let mut failures = Vec::new();
+            for raw in tasks {
+                let Ok(task_id) = raw.parse::<TaskId>() else {
+                    continue;
+                };
+                if let Err(err) = hub.apply_event(
+                    task_id,
+                    TaskEvent::ProjectPause,
+                    &crate::actor::Actor::system(),
+                    EventInput {
+                        reason: Some("project_paused".into()),
+                        ..Default::default()
+                    },
+                ) {
+                    failures.push(format!("{task_id}: {err}"));
+                }
             }
-            OverLimitAction::Notify => {}
+            if !failures.is_empty() {
+                return Err(HubError::internal(format!(
+                    "project paused but some tasks could not be blocked: {}",
+                    failures.join("; ")
+                )));
+            }
+            hub.events().publish(crate::events::HubEvent::new(
+                now,
+                "budget.paused",
+                crate::events::EntityRef::new("project", project_id.to_string()),
+                json!({ "budget_id": breach.budget_id }),
+            ));
+            Ok(())
+        }
+        OverLimitAction::Notify => Ok(()),
+    }
+}
+
+/// Mark a 100% alert as enforced and audit it.
+fn mark_enforced(hub: &Hub, breach: &BudgetAlert, now: i64) -> HubResult<()> {
+    hub.db().write(|tx| {
+        let changed = tx.execute(
+            "UPDATE budget_alerts SET enforced_at = ?2
+             WHERE budget_id = ?1 AND threshold_pct = 100 AND enforced_at IS NULL",
+            params![breach.budget_id, now],
+        )?;
+        if changed > 0 {
+            audit::append(
+                tx,
+                AuditEntry::new(now, ActorType::System, "budget.enforced", "budget")
+                    .entity_id(breach.budget_id.clone())
+                    .payload(json!({
+                        "scope": breach.scope,
+                        "scopeId": breach.scope_id,
+                        "action": breach.action.as_str(),
+                    })),
+            )?;
+        }
+        Ok(())
+    })?;
+    Ok(())
+}
+
+/// Audit a failed enforcement attempt. Best effort: the caller already has the
+/// error and returns it in `enforcement_errors`.
+fn record_enforcement_failure(hub: &Hub, breach: &BudgetAlert, err: &HubError) {
+    let now = hub.clock().now_ms();
+    let result = hub.db().write(|tx| {
+        audit::append(
+            tx,
+            AuditEntry::new(
+                now,
+                ActorType::System,
+                "budget.enforcement_failed",
+                "budget",
+            )
+            .entity_id(breach.budget_id.clone())
+            .payload(json!({
+                "scope": breach.scope,
+                "scopeId": breach.scope_id,
+                "action": breach.action.as_str(),
+                "error": err.to_string(),
+            })),
+        )?;
+        Ok(())
+    });
+    if let Err(audit_err) = result {
+        tracing::error!(budget = %breach.budget_id, error = %audit_err, "could not audit failed budget enforcement");
+    }
+}
+
+/// Re-apply over-limit actions whose alert exists but was never enforced
+/// (for example because an earlier attempt failed). Returns the errors that
+/// remain; those alerts stay unenforced for the next retry.
+pub fn retry_pending_enforcement(
+    hub: &Hub,
+    project_id: ProjectId,
+) -> HubResult<Vec<BudgetEnforcementError>> {
+    let pending: Vec<(String, String, String, String)> = hub.db().read(|conn| {
+        let mut stmt = conn.prepare(
+            "SELECT b.id, b.scope, b.scope_id, b.over_limit_action
+             FROM budget_alerts a JOIN budgets b ON b.id = a.budget_id
+             WHERE a.threshold_pct = 100 AND a.enforced_at IS NULL
+               AND (
+                 (b.scope = 'project' AND b.scope_id = ?1)
+                 OR (b.scope = 'stage' AND b.scope_id IN (
+                     SELECT s.id FROM stages s
+                     JOIN plan_versions pv ON pv.id = s.plan_version_id
+                     WHERE pv.project_id = ?1))
+                 OR (b.scope = 'task' AND b.scope_id IN (
+                     SELECT t.id FROM tasks t
+                     JOIN phases ph ON ph.id = t.phase_id
+                     JOIN stages s ON s.id = ph.stage_id
+                     JOIN plan_versions pv ON pv.id = s.plan_version_id
+                     WHERE pv.project_id = ?1))
+               )
+             ORDER BY b.scope, b.scope_id",
+        )?;
+        let rows = stmt
+            .query_map([project_id.to_string()], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    })?;
+
+    let now = hub.clock().now_ms();
+    let mut errors = Vec::new();
+    for (budget_id, scope, scope_id, action_raw) in pending {
+        let action: OverLimitAction = action_raw.parse().unwrap_or(OverLimitAction::Notify);
+        let task_id = if scope == "task" {
+            scope_id.parse::<TaskId>().ok()
+        } else {
+            None
+        };
+        let breach = BudgetAlert {
+            budget_id,
+            scope,
+            scope_id,
+            threshold_pct: 100,
+            used_cost_micro_usd: 0,
+            cost_limit_micro_usd: None,
+            action,
+        };
+        match enforce_breach(hub, &breach, task_id, project_id) {
+            Ok(()) => mark_enforced(hub, &breach, now)?,
+            Err(err) => {
+                tracing::error!(budget = %breach.budget_id, action = breach.action.as_str(), error = %err, "budget enforcement retry failed");
+                record_enforcement_failure(hub, &breach, &err);
+                errors.push(BudgetEnforcementError {
+                    budget_id: breach.budget_id.clone(),
+                    scope: breach.scope.clone(),
+                    scope_id: breach.scope_id.clone(),
+                    action: breach.action,
+                    error: err.to_string(),
+                });
+            }
         }
     }
-    Ok(outcome)
+    Ok(errors)
 }
 
 /// Refuse a claim when the project is paused or a budget is exhausted.
@@ -395,8 +587,30 @@ fn record_usage_in_tx(
             {
                 warnings.push(alert(&budget, budget.warn_threshold_pct, used_cost));
             }
-            if pct >= 100 && fire_alert(tx, &budget, 100, now, "budget.exceeded")? {
-                breaches.push(alert(&budget, 100, used_cost));
+            if pct >= 100 {
+                let newly_fired = fire_alert(tx, &budget, 100, now, "budget.exceeded")?;
+                let enforced_at: Option<i64> = tx
+                    .query_row(
+                        "SELECT enforced_at FROM budget_alerts
+                         WHERE budget_id = ?1 AND threshold_pct = 100",
+                        [&budget.id],
+                        |row| row.get::<_, Option<i64>>(0),
+                    )
+                    .optional()?
+                    .flatten();
+                // A breach is reported until its action has been applied, so
+                // a failed enforcement is retried on the next evaluation.
+                if newly_fired || enforced_at.is_none() {
+                    breaches.push(alert(&budget, 100, used_cost));
+                    if budget.over_limit_action == OverLimitAction::Notify {
+                        // Notify has no state change to apply; it is enforced now.
+                        tx.execute(
+                            "UPDATE budget_alerts SET enforced_at = ?2
+                             WHERE budget_id = ?1 AND threshold_pct = 100 AND enforced_at IS NULL",
+                            params![budget.id, now],
+                        )?;
+                    }
+                }
             }
         }
     }
@@ -406,6 +620,7 @@ fn record_usage_in_tx(
         cost_micro_usd: cost,
         warnings,
         breaches,
+        enforcement_errors: Vec::new(),
     })
 }
 
@@ -565,10 +780,20 @@ pub fn project_resume(
             .collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
     })?;
+    let mut failures = Vec::new();
     for raw in blocked {
-        if let Ok(task_id) = raw.parse::<TaskId>() {
-            let _ = hub.apply_event(task_id, TaskEvent::Resume, actor, EventInput::default());
+        if let Ok(task_id) = raw.parse::<TaskId>()
+            && let Err(err) =
+                hub.apply_event(task_id, TaskEvent::Resume, actor, EventInput::default())
+        {
+            failures.push(format!("{task_id}: {err}"));
         }
+    }
+    if !failures.is_empty() {
+        return Err(HubError::internal(format!(
+            "project resumed but some tasks could not be resumed: {}",
+            failures.join("; ")
+        )));
     }
     Ok(())
 }

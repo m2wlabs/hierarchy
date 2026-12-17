@@ -395,6 +395,14 @@ to the owner instead of being decided here.
   project update (project pause + `ProjectPause` for every non-terminal task),
   because task state has exactly one writer. `project_resume` (human) un-pauses
   and resumes the tasks blocked by the pause.
+- **Enforcement is retryable** (review round B6): `budget_alerts.enforced_at`
+  (migration 0008) is set only after the over-limit action succeeded (or is a
+  no-op for `notify`). A failure is logged, audited as
+  `budget.enforcement_failed`, returned in `UsageOutcome.enforcement_errors`,
+  and the alert stays unenforced. The next `report_usage`, the next claim on
+  the project (`retry_pending_enforcement`) or an explicit
+  `retry_pending_enforcement` call retries it; success is audited as
+  `budget.enforced`.
 - Claim preflight rejects with `project.paused` or `budget.exhausted` before a
   lease is granted.
 - Workspace-level default budgets are created when a plan is locked from

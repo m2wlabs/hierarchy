@@ -65,9 +65,18 @@ impl Hub {
     ) -> HubResult<TaskTransitionResult> {
         let now = self.clock().now_ms();
 
-        // Lazily reclaim expired leases before a claim is evaluated.
+        // Lazily reclaim expired leases and retry owed budget enforcement
+        // before a claim is evaluated.
         if event == TaskEvent::Claim {
             lease::sweep(self, now)?;
+            if let Some(project_id) = self
+                .db()
+                .read(|conn| repo::project_of_task(conn, task_id))?
+                .map(|(id, _)| id)
+                && let Err(err) = crate::cost::retry_pending_enforcement(self, project_id)
+            {
+                tracing::warn!(task = %task_id, error = %err, "budget enforcement retry failed");
+            }
         }
 
         // A task's worktree is created at `start` (decision: P2-6), outside the
