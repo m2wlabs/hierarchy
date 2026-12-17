@@ -29,6 +29,9 @@ pub mod codes {
     pub const LOCK_CONTENDED: &str = "lock.contended";
     pub const REVIEW_STALE_EVIDENCE: &str = "review.stale_evidence";
     pub const EVIDENCE_INVALID: &str = "evidence.invalid";
+    pub const PRICE_MISSING: &str = "price.missing";
+    pub const BUDGET_EXHAUSTED: &str = "budget.exhausted";
+    pub const PROJECT_PAUSED: &str = "project.paused";
     pub const ESCALATION_NOT_FOUND: &str = "escalation.not_found";
     pub const ESCALATION_NOT_OPEN: &str = "escalation.not_open";
     pub const TASK_NOT_FOUND: &str = "task.not_found";
@@ -152,6 +155,15 @@ pub enum HubError {
     #[error("escalation is not open: {id}")]
     EscalationNotOpen { id: String },
 
+    #[error("no price configured for {provider}/{model}")]
+    PriceMissing { provider: String, model: String },
+
+    #[error("{scope} budget exhausted for {scope_id}")]
+    BudgetExhausted { scope: String, scope_id: String },
+
+    #[error("project {project_id} is paused")]
+    ProjectPaused { project_id: String },
+
     #[error("task not found: {id}")]
     TaskNotFound { id: String },
 
@@ -253,6 +265,9 @@ impl HubError {
             HubError::EvidenceInvalid { .. } => codes::EVIDENCE_INVALID,
             HubError::EscalationNotFound { .. } => codes::ESCALATION_NOT_FOUND,
             HubError::EscalationNotOpen { .. } => codes::ESCALATION_NOT_OPEN,
+            HubError::PriceMissing { .. } => codes::PRICE_MISSING,
+            HubError::BudgetExhausted { .. } => codes::BUDGET_EXHAUSTED,
+            HubError::ProjectPaused { .. } => codes::PROJECT_PAUSED,
             HubError::TaskNotFound { .. } => codes::TASK_NOT_FOUND,
             HubError::IllegalTransition { .. } => codes::TASK_ILLEGAL_TRANSITION,
             HubError::StateConflict { .. } => codes::TASK_STATE_CONFLICT,

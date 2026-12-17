@@ -7,6 +7,7 @@ pub mod actor;
 pub mod agents;
 pub mod audit;
 pub mod clock;
+pub mod cost;
 pub mod db;
 pub mod error;
 pub mod escalation;

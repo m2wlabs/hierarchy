@@ -349,3 +349,27 @@ to the owner instead of being decided here.
   stays blocked). Every action except `amend_feedback` resumes the task.
 - Approval triggers the merge gate when the task has a branch; a merge failure
   is logged and does not undo the approval (it can be retried).
+
+## P2-10 Cost guardrails
+
+- Money is integer micro-USD (`i64`); cost = `tokens x micro_usd_per_mtok / 1e6`
+  per component, floored, with `i128` intermediates. No floats anywhere.
+- `usage_events` is append-only (database triggers). A cost can be
+  provider-reported (`cost_micro_usd` override) or computed from the latest
+  `price_table` row effective at `now`; an unknown model without an override is
+  `price.missing`.
+- The seeded price table is a set of **estimates** for current mainstream
+  models, editable via `price_table_set` (a new row effective now).
+- Budget alerts are idempotent per `(budget, threshold)`: the warning fires once
+  at `warn_threshold_pct` (default 80) and once at 100%. Budgets have no period
+  in Phase 2, so alerts do not reset automatically.
+- Accounting and evaluation run in one transaction. Applying the over-limit
+  action happens afterwards through `apply_event` (task pause) or an audited
+  project update (project pause + `ProjectPause` for every non-terminal task),
+  because task state has exactly one writer. `project_resume` (human) un-pauses
+  and resumes the tasks blocked by the pause.
+- Claim preflight rejects with `project.paused` or `budget.exhausted` before a
+  lease is granted.
+- Workspace-level default budgets are created when a plan is locked from
+  `budgets.default_{task,stage,project}_cost_micro_usd`,
+  `budgets.default_warn_threshold_pct` and `budgets.default_over_limit_action`.

@@ -116,6 +116,14 @@ id_newtype!(
     AttemptId
 );
 id_newtype!(
+    /// A usage accounting event.
+    UsageEventId
+);
+id_newtype!(
+    /// A budget row.
+    BudgetId
+);
+id_newtype!(
     /// An evidence record.
     EvidenceId
 );

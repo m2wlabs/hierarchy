@@ -98,6 +98,7 @@ impl Hub {
 
             match event {
                 TaskEvent::Claim => {
+                    crate::cost::ensure_can_claim(tx, &task)?;
                     guards::ensure_project_active(tx, &task)?;
                     guards::ensure_dependencies_ready(tx, &task)?;
                     guards::ensure_agent_qualified(tx, &task, actor)?;

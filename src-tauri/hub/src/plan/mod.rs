@@ -162,6 +162,7 @@ pub fn lock(hub: &Hub, id: PlanVersionId, locked_by: &str) -> HubResult<PlanVers
         let project_uuid: ProjectId = project_id
             .parse()
             .map_err(|_| HubError::internal("bad project id"))?;
+        crate::cost::guard::apply_default_budgets_in_tx(tx, project_uuid, id)?;
         audit::append(
             tx,
             AuditEntry::new(now, ActorType::Human, "plan.locked", "plan_version")
