@@ -172,6 +172,18 @@ impl Hub {
                 TaskEvent::MergeConflict => {
                     task.merge_status = MergeStatus::Conflict;
                     task.block_reason = Some("merge_conflict".into());
+                    // The lease was released at validation; hand the same agent
+                    // a fresh lease so it can rebase and re-submit.
+                    if let Some(agent_id) = task.assigned_agent_id {
+                        lease_grant = Some(lease::grant_in_tx(tx, task_id, agent_id, now)?);
+                        repo::open_attempt(
+                            tx,
+                            task_id,
+                            agent_id.to_string().as_str(),
+                            task.base_commit.as_deref(),
+                            now,
+                        )?;
+                    }
                 }
                 TaskEvent::BudgetPause => {
                     task.block_reason = Some("budget".into());

@@ -1,0 +1,450 @@
+use std::path::Path;
+use std::sync::Arc;
+
+use rusqlite::params;
+
+use super::*;
+use crate::actor::Actor;
+use crate::clock::FakeClock;
+use crate::db::Db;
+use crate::evidence::EvidenceKind;
+use crate::ids::{AgentId, PlanVersionId, ProjectId, TaskId};
+use crate::plan::model::{
+    Criterion, EvidenceRequirement, PhaseDraft, PlanDraft, StageDraft, TaskDraft, TypedCriterion,
+};
+use crate::plan::{self};
+use crate::project::{self, NewProject};
+use crate::security::{MemoryStore, Secret};
+use crate::state::{EventInput, TaskEvent, TaskState};
+use crate::tier::Tier;
+use crate::workspace::{self, CreateWorkspace};
+
+fn run_git(dir: &Path, args: &[&str]) {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+fn git_stdout(dir: &Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+fn init_repo(dir: &Path) {
+    run_git(dir, &["init", "-q", "-b", "main"]);
+    run_git(
+        dir,
+        &[
+            "-c",
+            "user.email=t@example.com",
+            "-c",
+            "user.name=Test",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "init",
+        ],
+    );
+}
+
+fn test_hub(data_dir: &Path) -> Hub {
+    let db = Db::open_in_memory(&Secret::new([9u8; 32])).unwrap();
+    db.migrate(0).unwrap();
+    Hub::new(
+        db,
+        Arc::new(FakeClock::new(1_000)),
+        Box::new(MemoryStore::new()),
+        data_dir.to_path_buf(),
+    )
+}
+
+struct Fixture {
+    hub: Hub,
+    _data: tempfile::TempDir,
+    repo: tempfile::TempDir,
+    project: ProjectId,
+    _plan: PlanVersionId,
+}
+
+fn setup(plan: PlanDraft) -> Fixture {
+    let data = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    init_repo(repo.path());
+    let hub = test_hub(data.path());
+
+    let workspace = workspace::create(
+        &hub,
+        CreateWorkspace {
+            name: "ws".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let project = project::create(
+        &hub,
+        NewProject {
+            workspace_id: workspace.id,
+            name: "Proj".into(),
+            repo_path: repo.path().to_string_lossy().into_owned(),
+            base_branch: None,
+        },
+    )
+    .unwrap();
+    let imported = plan::import(&hub, project.id, plan).unwrap();
+    plan::lock(&hub, imported.plan_version_id, "owner").unwrap();
+
+    Fixture {
+        hub,
+        _data: data,
+        repo,
+        project: project.id,
+        _plan: imported.plan_version_id,
+    }
+}
+
+fn task_draft(key: &str) -> TaskDraft {
+    TaskDraft {
+        key: key.into(),
+        title: format!("Task {key}"),
+        description: None,
+        min_tier: Tier::Worker,
+        required_capabilities: vec![],
+        required_evidence: vec![EvidenceRequirement {
+            kind: EvidenceKind::Assertion,
+            description: None,
+        }],
+        lock_keys: vec![],
+        touches_paths: vec![],
+        depends_on: vec![],
+    }
+}
+
+fn two_task_plan() -> PlanDraft {
+    PlanDraft {
+        schema_version: 1,
+        spec_hash: None,
+        blueprint_hash: None,
+        stages: vec![StageDraft {
+            name: "Stage".into(),
+            description: None,
+            entry_criteria: vec![Criterion::Typed(TypedCriterion::AllPhasesComplete)],
+            exit_criteria: vec![Criterion::Typed(TypedCriterion::AllPhasesComplete)],
+            phases: vec![PhaseDraft {
+                name: "Phase".into(),
+                description: None,
+                tasks: vec![task_draft("a"), task_draft("b")],
+            }],
+        }],
+    }
+}
+
+fn fixture_plan() -> PlanDraft {
+    serde_json::from_str(include_str!("../../../fixtures/plan-v1.json")).unwrap()
+}
+
+fn task_by_title(hub: &Hub, title: &str) -> TaskId {
+    hub.db()
+        .read(|conn| {
+            let raw: String =
+                conn.query_row("SELECT id FROM tasks WHERE title = ?1", [title], |row| {
+                    row.get(0)
+                })?;
+            Ok(raw.parse::<TaskId>().unwrap())
+        })
+        .unwrap()
+}
+
+fn register_agent(hub: &Hub, tier: Tier) -> Actor {
+    let id = AgentId::new();
+    hub.db()
+        .write(|tx| {
+            tx.execute(
+                "INSERT INTO agents (id, name, provider, model, tier, declared_capabilities_json, created_at)
+                 VALUES (?1, ?2, 'test', 'test', ?3, '[]', 0)",
+                params![id.to_string(), id.to_string(), tier.as_str()],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    Actor::agent(id.to_string(), tier)
+}
+
+fn apply(
+    hub: &Hub,
+    task: TaskId,
+    event: TaskEvent,
+    actor: &Actor,
+    input: EventInput,
+) -> crate::HubResult<crate::state::TaskTransitionResult> {
+    hub.apply_event(task, event, actor, input)
+}
+
+fn with_token(token: i64) -> EventInput {
+    EventInput {
+        fencing_token: Some(token),
+        ..Default::default()
+    }
+}
+
+fn commit_file(worktree: &Path, name: &str, content: &str) {
+    std::fs::write(worktree.join(name), content).unwrap();
+    run_git(worktree, &["add", "."]);
+    run_git(
+        worktree,
+        &[
+            "-c",
+            "user.email=t@example.com",
+            "-c",
+            "user.name=Test",
+            "commit",
+            "-q",
+            "-m",
+            "work",
+        ],
+    );
+}
+
+/// Claim -> start (creates the worktree) -> commit -> evidence -> validation
+/// -> approve. Returns the approved task's worktree path.
+fn drive_to_approved(
+    hub: &Hub,
+    task: TaskId,
+    worker: &Actor,
+    reviewer: &Actor,
+    file: &str,
+    content: &str,
+) -> std::path::PathBuf {
+    let token = apply(hub, task, TaskEvent::Claim, worker, EventInput::default())
+        .unwrap()
+        .lease
+        .unwrap()
+        .fencing_token;
+    apply(hub, task, TaskEvent::Start, worker, with_token(token)).unwrap();
+
+    let worktree = hub
+        .db()
+        .read(|conn| crate::task::repo::get(conn, task))
+        .unwrap()
+        .unwrap()
+        .worktree_path
+        .unwrap();
+    let worktree = std::path::PathBuf::from(worktree);
+    commit_file(&worktree, file, content);
+
+    apply(
+        hub,
+        task,
+        TaskEvent::PostEvidence,
+        worker,
+        with_token(token),
+    )
+    .unwrap();
+    apply(
+        hub,
+        task,
+        TaskEvent::ValidationPassed,
+        &Actor::system(),
+        EventInput::default(),
+    )
+    .unwrap();
+    apply(
+        hub,
+        task,
+        TaskEvent::Approve,
+        reviewer,
+        EventInput::default(),
+    )
+    .unwrap();
+    worktree
+}
+
+#[test]
+fn merges_approved_task_and_cleans_up() {
+    let fx = setup(two_task_plan());
+    let worker = register_agent(&fx.hub, Tier::Worker);
+    let reviewer = register_agent(&fx.hub, Tier::Reviewer);
+    let task = task_by_title(&fx.hub, "Task a");
+    let mut events = fx.hub.events().subscribe();
+
+    let worktree = drive_to_approved(&fx.hub, task, &worker, &reviewer, "a.txt", "hello");
+
+    let outcome = merge_approved_task(&fx.hub, task).unwrap();
+    assert!(outcome.merged, "{outcome:?}");
+    assert!(outcome.merge_commit.is_some());
+    assert!(outcome.changed_files.iter().any(|f| f.contains("a.txt")));
+
+    let row = fx
+        .hub
+        .db()
+        .read(|conn| crate::task::repo::get(conn, task))
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.state, TaskState::Approved);
+    assert_eq!(row.merge_status, crate::task::MergeStatus::Merged);
+    assert!(row.merge_commit.is_some());
+
+    // The integration worktree has the file; the user checkout does not.
+    let project = project::get(&fx.hub, fx.project).unwrap();
+    let integration = project.integration_branch.unwrap();
+    let integration_wt = fx
+        .hub
+        .data_dir()
+        .join("worktrees")
+        .join(fx.project.to_string())
+        .join("_integration");
+    assert!(integration_wt.join("a.txt").exists());
+    assert!(!fx.repo.path().join("a.txt").exists());
+    assert_eq!(
+        git_stdout(fx.repo.path(), &["branch", "--show-current"]),
+        "main"
+    );
+    let _ = integration;
+
+    // Worktree removed after merge (auto cleanup default true).
+    assert!(!worktree.exists());
+
+    // A task.merged event carried the changed files.
+    let mut merged_event = None;
+    while let Ok(event) = events.try_recv() {
+        if event.kind == "task.merged" {
+            merged_event = Some(event);
+        }
+    }
+    let merged_event = merged_event.expect("task.merged event");
+    assert_eq!(
+        merged_event.data["changedFiles"].as_array().unwrap().len(),
+        1
+    );
+}
+
+#[test]
+fn conflicting_merge_returns_task_to_in_progress() {
+    let fx = setup(two_task_plan());
+    let worker = register_agent(&fx.hub, Tier::Worker);
+    let reviewer = register_agent(&fx.hub, Tier::Reviewer);
+    let a = task_by_title(&fx.hub, "Task a");
+    let b = task_by_title(&fx.hub, "Task b");
+
+    drive_to_approved(&fx.hub, a, &worker, &reviewer, "shared.txt", "from a");
+    let b_worktree = drive_to_approved(&fx.hub, b, &worker, &reviewer, "shared.txt", "from b");
+
+    assert!(merge_approved_task(&fx.hub, a).unwrap().merged);
+
+    let outcome = merge_approved_task(&fx.hub, b).unwrap();
+    assert!(!outcome.merged);
+    assert!(
+        outcome
+            .conflict_files
+            .iter()
+            .any(|f| f.contains("shared.txt"))
+    );
+
+    let row = fx
+        .hub
+        .db()
+        .read(|conn| crate::task::repo::get(conn, b))
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.state, TaskState::InProgress);
+    assert_eq!(row.merge_status, crate::task::MergeStatus::Conflict);
+    assert_eq!(row.block_reason.as_deref(), Some("merge_conflict"));
+    // The task worktree is kept for the rebase.
+    assert!(b_worktree.exists());
+
+    // The integration worktree was aborted back to a clean state.
+    let integration_wt = fx
+        .hub
+        .data_dir()
+        .join("worktrees")
+        .join(fx.project.to_string())
+        .join("_integration");
+    assert_eq!(git_stdout(&integration_wt, &["status", "--porcelain"]), "");
+}
+
+#[test]
+fn non_conflicting_parallel_merges_succeed() {
+    let fx = setup(two_task_plan());
+    let worker = register_agent(&fx.hub, Tier::Worker);
+    let reviewer = register_agent(&fx.hub, Tier::Reviewer);
+    let a = task_by_title(&fx.hub, "Task a");
+    let b = task_by_title(&fx.hub, "Task b");
+
+    drive_to_approved(&fx.hub, a, &worker, &reviewer, "a.txt", "a");
+    drive_to_approved(&fx.hub, b, &worker, &reviewer, "b.txt", "b");
+
+    assert!(merge_approved_task(&fx.hub, a).unwrap().merged);
+    assert!(merge_approved_task(&fx.hub, b).unwrap().merged);
+}
+
+#[test]
+fn dependents_unlock_only_after_the_merge() {
+    let fx = setup(fixture_plan());
+    let worker = register_agent(&fx.hub, Tier::Worker);
+    let reviewer = register_agent(&fx.hub, Tier::Reviewer);
+    let repo_init = task_by_title(&fx.hub, "Initialise repository");
+    let ci = task_by_title(&fx.hub, "Add CI pipeline");
+
+    drive_to_approved(&fx.hub, repo_init, &worker, &reviewer, "README.md", "hi");
+
+    // Approved but not merged: the dependent still cannot be claimed.
+    let err = apply(
+        &fx.hub,
+        ci,
+        TaskEvent::Claim,
+        &worker,
+        EventInput::default(),
+    )
+    .unwrap_err();
+    assert_eq!(err.code(), crate::error::codes::TASK_DEPS_NOT_READY);
+
+    merge_approved_task(&fx.hub, repo_init).unwrap();
+
+    apply(
+        &fx.hub,
+        ci,
+        TaskEvent::Claim,
+        &worker,
+        EventInput::default(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn diff_and_status_helpers() {
+    let fx = setup(two_task_plan());
+    let worker = register_agent(&fx.hub, Tier::Worker);
+    let reviewer = register_agent(&fx.hub, Tier::Reviewer);
+    let task = task_by_title(&fx.hub, "Task a");
+    let worktree = drive_to_approved(&fx.hub, task, &worker, &reviewer, "a.txt", "hello");
+
+    let diff = task_diff(&fx.hub, task).unwrap();
+    assert!(diff.stat.contains("a.txt"));
+    assert!(diff.diff.contains("+hello"));
+    assert!(!diff.truncated);
+
+    let status = worktree_status(&fx.hub, task).unwrap();
+    assert!(status.clean);
+    assert!(status.head.is_some());
+    assert!(worktree.exists());
+}
+
+#[test]
+fn merge_requires_the_task_to_be_approved() {
+    let fx = setup(two_task_plan());
+    let task = task_by_title(&fx.hub, "Task a");
+    let err = merge_approved_task(&fx.hub, task).unwrap_err();
+    assert_eq!(err.code(), crate::error::codes::MERGE_FAILED);
+}

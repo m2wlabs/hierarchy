@@ -2,6 +2,7 @@
 //! (decision D3) with argument arrays, never shell strings.
 
 pub mod cli;
+pub mod merge;
 pub mod worktree;
 
 pub use cli::{

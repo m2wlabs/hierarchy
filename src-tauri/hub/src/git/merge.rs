@@ -1,0 +1,327 @@
+//! Merge gate: approved task branches merge into the integration branch from
+//! the dedicated integration worktree. The user's checkout is never involved.
+
+use std::path::{Path, PathBuf};
+
+use crate::Hub;
+use crate::actor::Actor;
+use crate::error::{HubError, HubResult};
+use crate::git;
+use crate::git::worktree;
+use crate::ids::TaskId;
+use crate::settings::{self, Scope};
+use crate::state::{EventInput, TaskEvent};
+use crate::task::{Task, repo as task_repo};
+
+/// Context handed to pre-merge checks.
+pub struct MergeContext<'a> {
+    pub hub: &'a Hub,
+    pub task: &'a Task,
+    pub integration_worktree: &'a Path,
+}
+
+/// A pre-merge check. Phase 2 ships the clean-worktree check; Phase 3 can add
+/// test runs and hooks without touching the merge code.
+pub trait MergeCheck: Send + Sync {
+    fn name(&self) -> &'static str;
+    fn check(&self, context: &MergeContext<'_>) -> HubResult<()>;
+}
+
+/// The integration worktree must have no uncommitted changes.
+pub struct IntegrationClean;
+
+impl MergeCheck for IntegrationClean {
+    fn name(&self) -> &'static str {
+        "integration_clean"
+    }
+
+    fn check(&self, context: &MergeContext<'_>) -> HubResult<()> {
+        let status = git::run(context.integration_worktree, &["status", "--porcelain"])?;
+        if !status.stdout.is_empty() {
+            return Err(HubError::MergeFailed {
+                reason: "the integration worktree has uncommitted changes".into(),
+            });
+        }
+        Ok(())
+    }
+}
+
+/// Checks run before every merge.
+pub fn default_checks() -> Vec<Box<dyn MergeCheck>> {
+    vec![Box::new(IntegrationClean)]
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MergeOutcome {
+    pub merged: bool,
+    pub merge_commit: Option<String>,
+    pub changed_files: Vec<String>,
+    pub conflict_files: Vec<String>,
+    pub message: String,
+}
+
+/// Perform the git merge for an approved task. Does not change task state.
+pub fn merge_task(hub: &Hub, task_id: TaskId) -> HubResult<MergeOutcome> {
+    let task = hub
+        .db()
+        .read(|conn| task_repo::get(conn, task_id))?
+        .ok_or_else(|| HubError::TaskNotFound {
+            id: task_id.to_string(),
+        })?;
+    if task.merge_status != crate::task::MergeStatus::Pending {
+        return Err(HubError::MergeFailed {
+            reason: format!(
+                "task is not waiting for a merge (merge status: {})",
+                task.merge_status.as_str()
+            ),
+        });
+    }
+    let branch = task
+        .branch_name
+        .clone()
+        .ok_or_else(|| HubError::MergeFailed {
+            reason: "task has no branch; start it first".into(),
+        })?;
+    let project_id = hub
+        .db()
+        .read(|conn| task_repo::project_of_task(conn, task_id))?
+        .map(|(id, _)| id)
+        .ok_or_else(|| HubError::ProjectNotFound {
+            id: "unknown".into(),
+        })?;
+    let project = crate::project::get(hub, project_id)?;
+    let repo = PathBuf::from(
+        project
+            .repo_path
+            .clone()
+            .ok_or_else(|| HubError::MergeFailed {
+                reason: "project has no repository".into(),
+            })?,
+    );
+
+    let integration = worktree::project_init_integration(hub, project_id)?;
+    let integration_worktree = PathBuf::from(&integration.worktree_path);
+
+    for check in default_checks() {
+        check.check(&MergeContext {
+            hub,
+            task: &task,
+            integration_worktree: &integration_worktree,
+        })?;
+        tracing::debug!(check = check.name(), task = %task_id, "merge pre-check passed");
+    }
+
+    worktree::with_repo_lock(&repo, || {
+        let before = git::run_checked(&integration_worktree, &["rev-parse", "HEAD"])?.stdout;
+        // Hub-authored merge commits need an identity; never touch user config.
+        let merge = git::run(
+            &integration_worktree,
+            &[
+                "-c",
+                "user.name=Hierarchy",
+                "-c",
+                "user.email=hub@hierarchy.local",
+                "merge",
+                "--no-ff",
+                "--no-edit",
+                &branch,
+            ],
+        )?;
+
+        if merge.success() {
+            let after = git::run_checked(&integration_worktree, &["rev-parse", "HEAD"])?.stdout;
+            let changed = git::run_checked(
+                &integration_worktree,
+                &["diff", "--name-status", &format!("{before}..{after}")],
+            )?
+            .stdout;
+            Ok(MergeOutcome {
+                merged: true,
+                merge_commit: Some(after),
+                changed_files: changed.lines().map(str::to_string).collect(),
+                conflict_files: vec![],
+                message: "merged".into(),
+            })
+        } else {
+            let conflicts = git::run(
+                &integration_worktree,
+                &["diff", "--name-only", "--diff-filter=U"],
+            )
+            .map(|output| output.stdout.lines().map(str::to_string).collect())
+            .unwrap_or_default();
+            let _ = git::run(&integration_worktree, &["merge", "--abort"]);
+            Ok(MergeOutcome {
+                merged: false,
+                merge_commit: None,
+                changed_files: vec![],
+                conflict_files: conflicts,
+                message: if merge.stderr.is_empty() {
+                    "merge failed".into()
+                } else {
+                    merge.stderr
+                },
+            })
+        }
+    })
+}
+
+/// Merge an approved task and apply the resulting state transition.
+///
+/// On success the task is `merged` and (by default) its worktree is removed;
+/// on conflict it returns to `in_progress` for a rebase and re-review.
+pub fn merge_approved_task(hub: &Hub, task_id: TaskId) -> HubResult<MergeOutcome> {
+    let outcome = merge_task(hub, task_id)?;
+    let system = Actor::system();
+
+    if outcome.merged {
+        hub.apply_event(
+            task_id,
+            TaskEvent::MergeOk,
+            &system,
+            EventInput {
+                merge_commit: outcome.merge_commit.clone(),
+                changed_files: outcome.changed_files.clone(),
+                ..Default::default()
+            },
+        )?;
+
+        let task = hub.db().read(|conn| task_repo::get(conn, task_id))?;
+        if let Some(task) = task
+            && auto_cleanup(hub, &task)
+            && let Err(err) = worktree::worktree_remove(hub, task_id)
+        {
+            tracing::warn!(task = %task_id, error = %err, "worktree cleanup failed");
+        }
+    } else {
+        hub.apply_event(
+            task_id,
+            TaskEvent::MergeConflict,
+            &system,
+            EventInput {
+                reason: Some("merge_conflict".into()),
+                ..Default::default()
+            },
+        )?;
+    }
+
+    Ok(outcome)
+}
+
+/// Whether to remove the task worktree after a successful merge.
+pub fn auto_cleanup(hub: &Hub, task: &Task) -> bool {
+    let project_id = hub
+        .db()
+        .read(|conn| task_repo::project_of_task(conn, task.id))
+        .ok()
+        .flatten()
+        .map(|(id, _)| id);
+    let workspace_id =
+        project_id.and_then(|id| crate::project::get(hub, id).ok().map(|p| p.workspace_id));
+
+    let read = |scope: Scope, scope_id: Option<&str>| {
+        hub.db()
+            .read(|conn| settings::get_in_conn(conn, scope, scope_id, worktree::AUTO_CLEANUP_KEY))
+            .ok()
+            .flatten()
+    };
+    let value = workspace_id
+        .and_then(|id| read(Scope::Workspace, Some(&id.to_string())))
+        .or_else(|| read(Scope::Computer, None));
+    match value {
+        Some(serde_json::Value::Bool(enabled)) => enabled,
+        _ => true,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskDiff {
+    pub stat: String,
+    pub diff: String,
+    pub truncated: bool,
+}
+
+pub const MAX_DIFF_BYTES: usize = 256 * 1024;
+
+/// Stat + unified diff of a task branch against its base (size capped).
+pub fn task_diff(hub: &Hub, task_id: TaskId) -> HubResult<TaskDiff> {
+    let task = hub
+        .db()
+        .read(|conn| task_repo::get(conn, task_id))?
+        .ok_or_else(|| HubError::TaskNotFound {
+            id: task_id.to_string(),
+        })?;
+    let path = task
+        .worktree_path
+        .clone()
+        .ok_or_else(|| HubError::MergeFailed {
+            reason: "task has no worktree".into(),
+        })?;
+    let path = PathBuf::from(path);
+    let base = task
+        .base_commit
+        .clone()
+        .ok_or_else(|| HubError::MergeFailed {
+            reason: "task has no base commit".into(),
+        })?;
+
+    let stat = git::run_checked(&path, &["diff", "--stat", &format!("{base}..HEAD")])?.stdout;
+    let full = git::run_checked(&path, &["diff", &format!("{base}..HEAD")])?.stdout;
+    let truncated = full.len() > MAX_DIFF_BYTES;
+    let diff = if truncated {
+        let mut end = MAX_DIFF_BYTES;
+        while end > 0 && !full.is_char_boundary(end) {
+            end -= 1;
+        }
+        format!(
+            "{}\n\n[diff truncated at {MAX_DIFF_BYTES} bytes]",
+            &full[..end]
+        )
+    } else {
+        full
+    };
+    Ok(TaskDiff {
+        stat,
+        diff,
+        truncated,
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorktreeStatus {
+    pub clean: bool,
+    pub entries: Vec<String>,
+    pub head: Option<String>,
+}
+
+/// Short status of a task worktree for the UI.
+pub fn worktree_status(hub: &Hub, task_id: TaskId) -> HubResult<WorktreeStatus> {
+    let task = hub
+        .db()
+        .read(|conn| task_repo::get(conn, task_id))?
+        .ok_or_else(|| HubError::TaskNotFound {
+            id: task_id.to_string(),
+        })?;
+    let path = task
+        .worktree_path
+        .clone()
+        .ok_or_else(|| HubError::MergeFailed {
+            reason: "task has no worktree".into(),
+        })?;
+    let path = PathBuf::from(path);
+    let entries: Vec<String> = git::run_checked(&path, &["status", "--porcelain"])?
+        .stdout
+        .lines()
+        .map(str::to_string)
+        .collect();
+    let head = git::run_checked(&path, &["rev-parse", "HEAD"])
+        .ok()
+        .map(|output| output.stdout);
+    Ok(WorktreeStatus {
+        clean: entries.is_empty(),
+        entries,
+        head,
+    })
+}
+
+#[cfg(test)]
+mod tests;

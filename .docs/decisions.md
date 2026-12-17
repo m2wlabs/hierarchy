@@ -287,3 +287,24 @@ to the owner instead of being decided here.
   before any git work and re-checked inside the transaction.
 - Removal canonicalizes the path and refuses anything outside the worktree
   root before deleting. Branch refs are always kept.
+
+## P2-7 Merge gate
+
+- Merge runs in the integration worktree under the repository lock. Pre-merge
+  checks sit behind `trait MergeCheck`; Phase 2 ships `IntegrationClean` (the
+  integration worktree must have no uncommitted changes). Phase 3 can add test
+  runs and hooks without touching the merge code.
+- Hub-authored merge commits use `-c user.name=Hierarchy
+  -c user.email=hub@hierarchy.local`. The user's git config is never read for
+  identity and never modified.
+- Success: `merge_ok` transition records the merge commit and
+  `merge_status='merged'`, emits `task.merged` with `changedFiles` from
+  `git diff --name-status <before>..<after>`, then removes the task worktree
+  when `git.worktree_auto_cleanup` is true (default). Branch refs stay.
+- Conflict: `git merge --abort`, `merge_conflict` transition back to
+  `in_progress` (merge status `conflict`, block reason `merge_conflict`). The
+  worktree is kept and the same agent gets a fresh lease (fencing token) to
+  rebase and resubmit; re-review is required.
+- Dependents unlock implicitly: the claim guard requires dependencies to be
+  `approved` **and** `merged`.
+- `task_diff` is capped at 256 KiB with an explicit truncation marker.

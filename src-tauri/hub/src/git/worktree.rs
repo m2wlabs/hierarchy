@@ -85,7 +85,7 @@ fn repo_lock(repo: &Path) -> Arc<Mutex<()>> {
 
 /// Run `f` while holding the repository lock. The `Arc` lives for the whole
 /// call, so the guard is always valid.
-fn with_repo_lock<T>(repo: &Path, f: impl FnOnce() -> HubResult<T>) -> HubResult<T> {
+pub(crate) fn with_repo_lock<T>(repo: &Path, f: impl FnOnce() -> HubResult<T>) -> HubResult<T> {
     let lock = repo_lock(repo);
     let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     f()

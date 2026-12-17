@@ -25,6 +25,7 @@ pub mod codes {
     pub const GIT_FAILED: &str = "git.failed";
     pub const GIT_NOT_A_REPO: &str = "git.not_a_repo";
     pub const GIT_TIMEOUT: &str = "git.timeout";
+    pub const MERGE_FAILED: &str = "merge.failed";
     pub const TASK_NOT_FOUND: &str = "task.not_found";
     pub const TASK_ILLEGAL_TRANSITION: &str = "state.illegal_transition";
     pub const TASK_STATE_CONFLICT: &str = "state.conflict";
@@ -122,6 +123,9 @@ pub enum HubError {
     #[error("git command timed out: {command}")]
     GitTimeout { command: String },
 
+    #[error("merge failed: {reason}")]
+    MergeFailed { reason: String },
+
     #[error("task not found: {id}")]
     TaskNotFound { id: String },
 
@@ -217,6 +221,7 @@ impl HubError {
             HubError::GitFailed { .. } => codes::GIT_FAILED,
             HubError::GitNotARepo { .. } => codes::GIT_NOT_A_REPO,
             HubError::GitTimeout { .. } => codes::GIT_TIMEOUT,
+            HubError::MergeFailed { .. } => codes::MERGE_FAILED,
             HubError::TaskNotFound { .. } => codes::TASK_NOT_FOUND,
             HubError::IllegalTransition { .. } => codes::TASK_ILLEGAL_TRANSITION,
             HubError::StateConflict { .. } => codes::TASK_STATE_CONFLICT,
