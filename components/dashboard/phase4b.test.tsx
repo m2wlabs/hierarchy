@@ -274,8 +274,8 @@ describe("Track B live conversations", () => {
         conversationId: "c1",
         body: "Build the canvas",
         targetAgentId: null,
-        providerId: "openai",
-        modelId: "gpt-4o-mini",
+        providerId: null,
+        modelId: null,
       }),
     );
     expect(await screen.findByText("Reply text")).toBeInTheDocument();

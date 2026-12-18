@@ -21,6 +21,7 @@ import RightPane from "@/components/right-pane/RightPane";
 import SessionWorkspace from "@/components/dashboard/SessionWorkspace";
 import AuditLogPage from "@/components/dashboard/AuditLogPage";
 import MemoryPage from "@/components/dashboard/MemoryPage";
+import CanvasPage from "@/components/canvas/CanvasPage";
 import { SessionPageHeading } from "@/components/session/SessionPrimitives";
 import type { SessionSection } from "@/components/session/SessionNavigationCompact";
 import { HubBlockingError, HubErrorAlert, LoadingLine } from "@/components/dashboard/HubStates";
@@ -86,7 +87,6 @@ export default function DashboardPage({ initialPage = "new-conversation" }: { in
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [prompt, setPrompt] = useState("");
   const [branchChoice, setBranchChoice] = useState("");
-  const [selectedModelLabel, setSelectedModelLabel] = useState("");
   const [sendingPrompt, setSendingPrompt] = useState(false);
   const [conversationError, setConversationError] = useState<HubError | null>(null);
   const ctx = useHub();
@@ -94,26 +94,6 @@ export default function DashboardPage({ initialPage = "new-conversation" }: { in
   const { workspaces, workspace, projects, project, loading, errorMessage, setWorkspace, setProject } = useHubWorkspace();
   const planId = project?.current_plan_version_id ?? null;
   const planQuery = useHubQuery(`plan:${planId ?? "none"}`, () => hub.planTree(planId ?? ""), { enabled: available && planId !== null });
-  const providersQuery = useHubQuery(
-    `providers:${workspace?.id ?? "none"}`,
-    () => hub.providerList(workspace?.id ?? ""),
-    { enabled: available && Boolean(workspace?.id) },
-  );
-  const newConversationModels = (providersQuery.data ?? []).flatMap((provider) =>
-    provider.connected && provider.enabled
-      ? provider.models.map((model) => ({
-          label: `${provider.display_name} · ${model.label ?? model.model_id}`,
-          providerId: provider.id,
-          modelId: model.model_id,
-        }))
-      : [],
-  );
-  const newConversationModelLabels = newConversationModels.map((model) => model.label);
-  const effectiveModelLabel = newConversationModelLabels.includes(selectedModelLabel)
-    ? selectedModelLabel
-    : (newConversationModelLabels[0] ?? "No model connected");
-  const selectedNewConversationModel =
-    newConversationModels.find((model) => model.label === effectiveModelLabel) ?? null;
   const [workspaceName, setWorkspaceName] = useState("");
   const [workspaceError, setWorkspaceError] = useState<string | null>(null);
   const createWorkspace = useHubMutation((name: string) => hub.workspaceCreate(name));
@@ -225,16 +205,7 @@ export default function DashboardPage({ initialPage = "new-conversation" }: { in
       setActiveConversationId(conversation.id);
       setPrompt("");
       setPage("chat");
-      await hub.chatSend(
-        conversation.id,
-        text,
-        selectedNewConversationModel
-          ? {
-              providerId: selectedNewConversationModel.providerId,
-              modelId: selectedNewConversationModel.modelId,
-            }
-          : {},
-      );
+      await hub.chatSend(conversation.id, text, {});
     } catch (error) {
       setConversationError(HubError.from(error));
     } finally {
@@ -451,20 +422,9 @@ export default function DashboardPage({ initialPage = "new-conversation" }: { in
                     onChange={setBranchChoice}
                     className="new-conversation__context-select new-conversation__context-select--branch"
                   />
-                  <Select
-                    size="xs"
-                    options={newConversationModelLabels.length ? newConversationModelLabels : ["No model connected"]}
-                    value={effectiveModelLabel}
-                    onChange={setSelectedModelLabel}
-                    disabled={newConversationModelLabels.length === 0}
-                    className="new-conversation__context-select new-conversation__context-select--model"
-                  />
                   <span className="new-conversation__context-spacer" />
                 </div>
                 {conversationError ? <HubErrorAlert error={conversationError} /> : null}
-                {providersQuery.error ? (
-                  <HubErrorAlert error={providersQuery.error} onRetry={providersQuery.refresh} />
-                ) : null}
                 <div className="new-conversation__composer">
                   <div className="new-conversation__prompt-row">
                     <span className="new-conversation__caret" aria-hidden="true" />
@@ -508,18 +468,21 @@ export default function DashboardPage({ initialPage = "new-conversation" }: { in
           ) : null}
           {page === "audit" ? <AuditLogPage /> : null}
           {workspace && project && page === "memory" ? <MemoryPage /> : null}
-          {page === "architecture" ? (
+          {workspace && project && page === "architecture" ? (
+            <CanvasPage workspaceId={workspace.id} projectId={project.id} />
+          ) : null}
+          {!project && page === "architecture" ? (
             <section className="session-empty">
               <SessionPageHeading
                 eyebrow="WORKSPACE"
                 icon="sitemap"
                 title="Architecture"
-                description="This view is not connected to a Hub data source."
+                description="Select a project to open its System Canvas."
               />
               <EmptyState
                 icon="sitemap"
-                title="Not connected"
-                text="Architecture graph data is not available from the current Hub API."
+                title="No project selected"
+                text="The System Canvas loads blueprint and live maps for the active project."
               />
             </section>
           ) : null}
