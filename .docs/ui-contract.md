@@ -59,6 +59,16 @@ Conventions:
 | `merge_check_failed` | Hook or `project.verify_command` merge check failed; task back to `in_progress` | no (fix and resubmit) |
 | `vault.corrupt` | Vault blob missing, failed authentication or checksum mismatch | no |
 | `task.agent_excluded` | Task excludes this agent after reassignment | no |
+| `provider.not_found` | Unknown built-in/custom provider for this workspace | no |
+| `provider.not_configured` | No tier route resolves for the role or capabilities | no |
+| `provider.not_connected` | Provider needs an API key or sign-in first | no |
+| `provider.local_only_blocked` | Project is local-only and the chain only has non-loopback providers | no |
+| `provider.auth_expired` | Provider rejected credentials (401/403) or refresh failed | no |
+| `provider.request_invalid` | Provider rejected the request shape (400/404/422) | no |
+| `provider.rate_limited` | Provider returned 429 (fallback eligible) | yes |
+| `provider.upstream_failed` | Provider 5xx or network/timeout failure (fallback eligible) | yes |
+| `provider.oauth_failed` | OAuth/Device/CLI import flow failed | no |
+| `provider.oauth_session_not_found` | Pending sign-in session expired or was cancelled | no |
 
 ## Events
 
@@ -101,6 +111,12 @@ Phase 3 kinds (all listed in `HUB_EVENT_KINDS` in `lib/hub/events.ts`):
 `project.paused`, `project.resumed`, `task.guidance`.
 Findings on `evidence.validated`/`evidence.rejected` and `hook.blocked` carry
 `{ code, kind?, evidence_id?, message, severity }`.
+
+Phase 4 Track A kinds (all listed in `HUB_EVENT_KINDS` in `lib/hub/events.ts`):
+`provider.connected`, `provider.disconnected`, `provider.auth_expired`,
+`provider.health_changed`, `provider.models_refreshed`,
+`provider.route_changed`, `provider.fallback_triggered`. Provider events never
+carry keys or tokens.
 
 **Resync pattern:** keep the highest `seq` seen. On a `seq` gap (or on window
 focus after a reconnect) refetch every list the current screen shows; the
@@ -681,3 +697,147 @@ page enabled) in a scratch git repository with at least one commit.
    inconsistent task ids); **Run recovery** reports zero findings on a clean
    run.
 10. The **Audit log** ends with the matching `human`/`system`/`agent` rows.
+
+# Phase 4
+
+## Track A — Providers & tier routing commands
+
+All provider secrets stay in the Hub Keychain broker (`provider:<id>:cred`, chunked
+<= 900 UTF-16 code units); DTO summaries carry only `key_preview` (e.g.
+`sk-••••4f2a`), `account_label`, `credential_kind` and `status`
+(`disconnected` | `key_set` | `signed_in` | `local`). Mutations are audited
+(`provider.credential_set`, `provider.oauth_connected`, `provider.cli_imported`,
+`provider.disconnected`, `provider.custom_upserted`, `provider.custom_deleted`,
+`provider.health_changed`, `provider.models_refreshed`, `provider.route_changed`,
+`provider.auth_expired`, `provider.token_refreshed`).
+
+DTOs (`lib/hub/bindings/`): `ProviderSummaryDto { id, display_name, kind
+("builtin" | "custom" | "local"), protocol, base_url, auth_kinds, connected,
+status, credential_kind, key_preview, account_label, enabled, local_only_safe,
+model_count, preset_id, presets[{preset_id, base_url}], last_health_at,
+last_health_ok, last_health_msg, models[] }`;
+`ProviderModelDto { provider_id, model_id, label, protocol_override,
+api_base_url_override, context_window, max_output_tokens, supports_vision,
+supports_reasoning, reasoning_efforts, supports_prompt_cache, source }`.
+
+### `provider_list(workspace_id)`
+- Returns `ProviderSummaryDto[]`: built-in catalog (15 providers), custom and
+  local endpoints for the workspace. Errors: `workspace.not_found`.
+- Screen: **Settings > Providers** (Accounts / API keys / Custom endpoints /
+  Local models tabs) and **Settings > Hierarchy** agent overrides.
+
+### `provider_set_api_key(workspace_id, provider_id, api_key, label?)`
+- Validates a non-empty single-line key (<= 4096 chars), stores it chunked in
+  the Keychain, audits `provider.credential_set`, returns masked summary.
+- Errors: `provider.not_found`, `input.invalid` (empty/whitespace key).
+
+### `provider_oauth_start(workspace_id, provider_id)`
+- Starts PKCE loopback, Device Code (OpenAI JSON / MiniMax form + PKCE), or
+  OpenRouter PKCE. Returns `OAuthStartDto { session_id, authorize_url,
+  user_code, verification_uri, flow_kind }`.
+- `flow_kind`: `pkce_loopback` | `device_code` | `openrouter_pkce`. DPoP
+  (ES256, `p256`) is generated for Google. Errors: `provider.not_found`,
+  `provider.oauth_failed`.
+
+### `provider_oauth_complete(session_id, manual_code?)`
+- Waits for the loopback callback (or manual callback URL / bare code), or
+  polls Device Code until the user authorizes; exchanges tokens (State checked,
+  PKCE verifier sent, DPoP proof when enabled), stores chunked credential,
+  audits `provider.oauth_connected`, returns `ProviderSummaryDto`.
+- Errors: `provider.oauth_session_not_found`, `provider.oauth_failed`.
+
+### `provider_oauth_cancel(session_id)`
+- Aborts the loopback listener and removes the pending session. Returns void;
+  errors `provider.oauth_session_not_found`.
+
+### `provider_cli_detect()`
+- Metadata-only hints for `~/.codex/auth.json`, `~/.claude/.credentials.json`,
+  `~/.gemini/oauth_creds.json`; never reads file contents. Returns
+  `CliHintDto[] { provider_id, kind, path, available }`.
+
+### `provider_cli_import(workspace_id, provider_id)`
+- Explicit human import of one detected CLI session into the chunked Keychain
+  (`kind = "cli_import"` or `api_key` for Codex env keys); audits
+  `provider.cli_imported`. Errors: `provider.not_found`, `provider.oauth_failed`.
+
+### `provider_disconnect(workspace_id, provider_id)`
+- Deletes the Keychain entry and all chunks, audits `provider.disconnected`,
+  emits `provider.disconnected`, returns summary (status `disconnected`/
+  `local`). Errors: `provider.not_found`.
+
+### `provider_custom_upsert(workspace_id, input)` / `provider_custom_delete(workspace_id, provider_id)`
+- `input: CustomProviderInputDto { id?, display_name, protocol, base_url,
+  requires_key, api_key?, headers, models: ManualModelInputDto[] }`.
+- URL security: non-loopback must be `https://`; `http://` only for
+  `localhost`, `127.0.0.1`, `::1`; embedded credentials and query/fragment are
+  rejected (`input.invalid`). Secret-looking header names (authorization,
+  token, key, secret, cookie, ...) are rejected; store credentials as API key.
+- Manual model prices upsert `price_table` rows. Delete removes the config,
+  cached models, keychain credential and route rows referencing the provider.
+- Audits `provider.custom_upserted` / `provider.custom_deleted`.
+
+### `provider_test_connection(workspace_id, provider_id)`
+- Probes `GET /models` with the stored credential (<= 10 s); updates health
+  columns, audits `provider.health_changed`, emits `provider.health_changed`.
+  Returns `TestConnectionDto { ok, latency_ms, message }`. Errors on missing
+  provider; network/HTTP failures return `ok: false`.
+
+### `provider_refresh_models(workspace_id, provider_id)`
+- Fetches `GET /models`, filters non-chat models, updates discovered rows, and
+  upserts `price_table` when the gateway returns pricing. Emits
+  `provider.models_refreshed`, audits `provider.models_refreshed`. Returns
+  `RefreshModelsDto { added, updated, total }`.
+
+### `tier_route_list(scope, scope_ref)` / `tier_route_set(scope, scope_ref, role, chain)`
+- `scope`: `workspace` | `project`; `scope_ref`: workspace or project id.
+- `role`: `leader` | `reviewer` | `specialist` | `worker` | `browser_subagent` |
+  `memory_extractor`. `chain`: 1..10 entries `TierRouteEntryDto { provider_id,
+  model_id, reasoning_effort?, context_override?, allow_cross_provider? }`
+  (priority = index, 0 = primary). Returns `TierRouteDto[] { id, scope,
+  scope_ref, role, priority, provider_id, model_id, reasoning_effort,
+  context_override, allow_cross_provider, updated_at }`.
+- Errors: `input.invalid` (bad scope/role/effort/context/unknown provider,
+  empty chain, >10 entries), `workspace.not_found`, `project.not_found`.
+  Audits and emits `provider.route_changed`.
+- Behaviour: project rows override workspace rows only when the project has at
+  least one row for that role; otherwise the workspace chain applies. The
+  router skips disabled providers, open circuit breakers (3 failures -> 60 s),
+  and models that miss required vision/reasoning/cache capabilities. It falls
+  back on 429/5xx/network errors only; 400/401/403 and budget exhaustion are
+  hard stops. `project.local_only = true` (project-scope setting) rejects any
+  non-loopback provider with `provider.local_only_blocked`. Post-call usage is
+  recorded via `cost::report_usage` after `cost::guard::check_budget`.
+- Screen: **Settings > Model** (Main model / Tier models / Fallback models /
+  Auxiliary models / Delegation tabs; workspace or project scope).
+
+### Phase 4 Track A events (payload notes)
+
+| Kind | Entity | `data` fields | UI reaction |
+| :-- | :-- | :-- | :-- |
+| `provider.connected` | `provider` | `{ provider_id, kind }` | refresh providers, cli hints |
+| `provider.disconnected` | `provider` | `{ provider_id }` | refresh providers |
+| `provider.auth_expired` | `provider` | `{ provider_id }` | show reconnect hint, refresh providers |
+| `provider.health_changed` | `provider` | `{ provider_id, ok, latency_ms, message? }` | refresh providers |
+| `provider.models_refreshed` | `provider` | `{ provider_id, added, updated, total }` | refresh providers, price table |
+| `provider.route_changed` | `tier_route` | `{ scope, scope_ref, role, count }` | refresh tier routes |
+| `provider.fallback_triggered` | `provider` | `{ role, from_provider, from_model, to_provider, to_model, reason }` | show routing toast, refresh audit |
+
+## Track A smoke test
+
+1. Open **Settings > Providers > Accounts**. Click **Connect** on Anthropic,
+   open the sign-in page, then paste the callback URL (or let the loopback
+   listener answer) and click **Complete sign-in**. The row shows
+   **Connected** with the masked preview only; `audit_log` has
+   `provider.oauth_connected`.
+2. **API keys**: paste a key for OpenAI, save; the row shows `sk-••••....`,
+   never the full key. **Test** updates health and emits
+   `provider.health_changed`.
+3. **Custom endpoints**: add `https://gateway.example.com/v1` with a manual
+   model and price. A plain `http://gateway.example.com/v1` is rejected with
+   `input.invalid`. **Delete** removes the endpoint and its routes.
+4. **Local models**: with Ollama running, **Refresh models** caches chat models
+   and emits `provider.models_refreshed`.
+5. **Settings > Model > Main model**: pick provider/model and save; the
+   `tier_routes` row is written with priority 0 and `provider.route_changed`
+   fires. Add a fallback in **Fallback models**; a 429/5xx on the primary
+   falls through and emits `provider.fallback_triggered`.

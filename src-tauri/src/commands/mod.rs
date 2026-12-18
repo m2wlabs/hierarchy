@@ -10,6 +10,7 @@ pub mod mcp;
 pub mod phase3;
 pub mod plan;
 pub mod project;
+pub mod providers;
 pub mod settings;
 pub mod system;
 pub mod task;

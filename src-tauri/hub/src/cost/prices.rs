@@ -86,7 +86,11 @@ pub fn price_table_set(hub: &Hub, price: PriceRow) -> HubResult<()> {
             "INSERT INTO price_table
                 (provider, model, input_micro_usd_per_mtok, output_micro_usd_per_mtok,
                  cached_input_micro_usd_per_mtok, effective_from)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(provider, model, effective_from) DO UPDATE SET
+                input_micro_usd_per_mtok = excluded.input_micro_usd_per_mtok,
+                output_micro_usd_per_mtok = excluded.output_micro_usd_per_mtok,
+                cached_input_micro_usd_per_mtok = excluded.cached_input_micro_usd_per_mtok",
             params![
                 price.provider,
                 price.model,

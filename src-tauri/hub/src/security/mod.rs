@@ -4,6 +4,7 @@
 //! formats as `***` for `Display`/`Debug`/`Serialize` so it can never leak into
 //! logs, audit payloads or error messages by accident.
 
+pub mod chunked;
 pub mod keychain;
 pub mod secret;
 pub mod secret_store;

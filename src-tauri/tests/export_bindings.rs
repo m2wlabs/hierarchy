@@ -20,6 +20,11 @@ use hierarchy_lib::commands::plan::{
     AdvanceReportDto, ImportedPlanDto, PhaseTreeDto, PlanTreeDto, PlanVersionDto, StageTreeDto,
 };
 use hierarchy_lib::commands::project::ProjectDto;
+use hierarchy_lib::commands::providers::{
+    CliHintDto, CustomProviderInputDto, ManualModelInputDto, OAuthStartDto, ProviderModelDto,
+    ProviderPresetDto, ProviderSummaryDto, RefreshModelsDto, TestConnectionDto, TierRouteDto,
+    TierRouteEntryDto,
+};
 use hierarchy_lib::commands::system::{IntegrityReportDto, RecoveryReportDto};
 use hierarchy_lib::commands::task::{
     EscalationDto, EvidenceDto, LeaseDto, MergeOutcomeDto, TaskDiffDto, TaskDto, TransitionDto,
@@ -79,4 +84,15 @@ fn export_bindings() {
     ReviewPolicyDto::export_all(&cfg).unwrap();
     ReviewRequestDto::export_all(&cfg).unwrap();
     InspectedEvidenceDto::export_all(&cfg).unwrap();
+    ProviderPresetDto::export_all(&cfg).unwrap();
+    ProviderModelDto::export_all(&cfg).unwrap();
+    ProviderSummaryDto::export_all(&cfg).unwrap();
+    OAuthStartDto::export_all(&cfg).unwrap();
+    CliHintDto::export_all(&cfg).unwrap();
+    ManualModelInputDto::export_all(&cfg).unwrap();
+    CustomProviderInputDto::export_all(&cfg).unwrap();
+    TestConnectionDto::export_all(&cfg).unwrap();
+    RefreshModelsDto::export_all(&cfg).unwrap();
+    TierRouteDto::export_all(&cfg).unwrap();
+    TierRouteEntryDto::export_all(&cfg).unwrap();
 }

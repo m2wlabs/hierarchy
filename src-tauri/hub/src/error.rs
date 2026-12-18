@@ -58,6 +58,16 @@ pub mod codes {
     pub const MERGE_CHECK_FAILED: &str = "merge_check_failed";
     pub const VAULT_CORRUPT: &str = "vault.corrupt";
     pub const TASK_AGENT_EXCLUDED: &str = "task.agent_excluded";
+    pub const PROVIDER_NOT_FOUND: &str = "provider.not_found";
+    pub const PROVIDER_NOT_CONFIGURED: &str = "provider.not_configured";
+    pub const PROVIDER_NOT_CONNECTED: &str = "provider.not_connected";
+    pub const PROVIDER_LOCAL_ONLY_BLOCKED: &str = "provider.local_only_blocked";
+    pub const PROVIDER_AUTH_EXPIRED: &str = "provider.auth_expired";
+    pub const PROVIDER_REQUEST_INVALID: &str = "provider.request_invalid";
+    pub const PROVIDER_RATE_LIMITED: &str = "provider.rate_limited";
+    pub const PROVIDER_UPSTREAM_FAILED: &str = "provider.upstream_failed";
+    pub const PROVIDER_OAUTH_FAILED: &str = "provider.oauth_failed";
+    pub const PROVIDER_OAUTH_SESSION_NOT_FOUND: &str = "provider.oauth_session_not_found";
     pub const INTERNAL: &str = "internal";
 }
 
@@ -263,6 +273,36 @@ pub enum HubError {
     #[error("agent is excluded from claiming task {task_id}")]
     AgentExcluded { task_id: String },
 
+    #[error("provider not found: {id}")]
+    ProviderNotFound { id: String },
+
+    #[error("no tier route configured for role '{role}'")]
+    ProviderNotConfigured { role: String },
+
+    #[error("provider '{provider_id}' has no credentials")]
+    ProviderNotConnected { provider_id: String },
+
+    #[error("project is local-only; provider '{provider_id}' is not a loopback provider")]
+    ProviderLocalOnlyBlocked { provider_id: String },
+
+    #[error("provider '{provider_id}' authentication expired or was rejected")]
+    ProviderAuthExpired { provider_id: String },
+
+    #[error("provider rejected the request: {message}")]
+    ProviderRequestInvalid { message: String },
+
+    #[error("provider rate limited the request: {message}")]
+    ProviderRateLimited { message: String },
+
+    #[error("provider request failed: {message}")]
+    ProviderUpstreamFailed { message: String },
+
+    #[error("provider sign-in failed: {message}")]
+    ProviderOAuthFailed { message: String },
+
+    #[error("provider sign-in session not found: {session_id}")]
+    ProviderOAuthSessionNotFound { session_id: String },
+
     #[error("internal error: {message}")]
     Internal { message: String },
 }
@@ -322,6 +362,18 @@ impl HubError {
             HubError::MergeCheckFailed { .. } => codes::MERGE_CHECK_FAILED,
             HubError::VaultCorrupt { .. } => codes::VAULT_CORRUPT,
             HubError::AgentExcluded { .. } => codes::TASK_AGENT_EXCLUDED,
+            HubError::ProviderNotFound { .. } => codes::PROVIDER_NOT_FOUND,
+            HubError::ProviderNotConfigured { .. } => codes::PROVIDER_NOT_CONFIGURED,
+            HubError::ProviderNotConnected { .. } => codes::PROVIDER_NOT_CONNECTED,
+            HubError::ProviderLocalOnlyBlocked { .. } => codes::PROVIDER_LOCAL_ONLY_BLOCKED,
+            HubError::ProviderAuthExpired { .. } => codes::PROVIDER_AUTH_EXPIRED,
+            HubError::ProviderRequestInvalid { .. } => codes::PROVIDER_REQUEST_INVALID,
+            HubError::ProviderRateLimited { .. } => codes::PROVIDER_RATE_LIMITED,
+            HubError::ProviderUpstreamFailed { .. } => codes::PROVIDER_UPSTREAM_FAILED,
+            HubError::ProviderOAuthFailed { .. } => codes::PROVIDER_OAUTH_FAILED,
+            HubError::ProviderOAuthSessionNotFound { .. } => {
+                codes::PROVIDER_OAUTH_SESSION_NOT_FOUND
+            }
             HubError::KeychainUnavailable { .. } => codes::KEYCHAIN_UNAVAILABLE,
             HubError::KeychainCorrupt { .. } => codes::KEYCHAIN_CORRUPT,
             HubError::KeychainMissingKey { .. } => codes::KEYCHAIN_MISSING_KEY,
@@ -331,7 +383,13 @@ impl HubError {
 
     /// Whether retrying the same operation later may succeed.
     pub fn retryable(&self) -> bool {
-        matches!(self, HubError::DbLocked | HubError::ReviewLeaseHeld { .. })
+        matches!(
+            self,
+            HubError::DbLocked
+                | HubError::ReviewLeaseHeld { .. }
+                | HubError::ProviderRateLimited { .. }
+                | HubError::ProviderUpstreamFailed { .. }
+        )
     }
 
     /// Structured findings carried by validation or hook errors, when any.
@@ -507,6 +565,32 @@ mod tests {
                 message: "x".into(),
             },
             HubError::KeychainMissingKey { name: "x".into() },
+            HubError::ProviderNotFound { id: "x".into() },
+            HubError::ProviderNotConfigured { role: "x".into() },
+            HubError::ProviderNotConnected {
+                provider_id: "x".into(),
+            },
+            HubError::ProviderLocalOnlyBlocked {
+                provider_id: "x".into(),
+            },
+            HubError::ProviderAuthExpired {
+                provider_id: "x".into(),
+            },
+            HubError::ProviderRequestInvalid {
+                message: "x".into(),
+            },
+            HubError::ProviderRateLimited {
+                message: "x".into(),
+            },
+            HubError::ProviderUpstreamFailed {
+                message: "x".into(),
+            },
+            HubError::ProviderOAuthFailed {
+                message: "x".into(),
+            },
+            HubError::ProviderOAuthSessionNotFound {
+                session_id: "x".into(),
+            },
             HubError::internal("x"),
         ];
         let mut codes: Vec<_> = all.iter().map(|e| e.code()).collect();

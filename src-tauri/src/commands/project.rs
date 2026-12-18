@@ -180,10 +180,11 @@ pub async fn project_file_read(
 }
 
 fn list_repo_files(repo_root: &Path) -> Result<Vec<ProjectFileEntryDto>, HubError> {
-    let canonical_root = std::fs::canonicalize(repo_root).map_err(|err| HubError::InvalidInput {
-        field: Some("repoPath".into()),
-        message: format!("cannot open repository folder: {err}"),
-    })?;
+    let canonical_root =
+        std::fs::canonicalize(repo_root).map_err(|err| HubError::InvalidInput {
+            field: Some("repoPath".into()),
+            message: format!("cannot open repository folder: {err}"),
+        })?;
     let mut entries = Vec::new();
     walk_dir(&canonical_root, &canonical_root, 0, &mut entries)?;
     entries.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
@@ -265,24 +266,29 @@ fn read_repo_file(repo_root: &Path, rel_path: &str) -> Result<ProjectFileContent
     }
     let rel = Path::new(trimmed);
     if rel.is_absolute()
-        || rel
-            .components()
-            .any(|c| matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_)))
+        || rel.components().any(|c| {
+            matches!(
+                c,
+                Component::ParentDir | Component::RootDir | Component::Prefix(_)
+            )
+        })
     {
         return Err(HubError::InvalidInput {
             field: Some("relPath".into()),
             message: "path must stay inside the project repository".into(),
         });
     }
-    let canonical_root = std::fs::canonicalize(repo_root).map_err(|err| HubError::InvalidInput {
-        field: Some("repoPath".into()),
-        message: format!("cannot open repository folder: {err}"),
-    })?;
+    let canonical_root =
+        std::fs::canonicalize(repo_root).map_err(|err| HubError::InvalidInput {
+            field: Some("repoPath".into()),
+            message: format!("cannot open repository folder: {err}"),
+        })?;
     let target = canonical_root.join(rel);
-    let canonical_target = std::fs::canonicalize(&target).map_err(|err| HubError::InvalidInput {
-        field: Some("relPath".into()),
-        message: format!("file not found: {err}"),
-    })?;
+    let canonical_target =
+        std::fs::canonicalize(&target).map_err(|err| HubError::InvalidInput {
+            field: Some("relPath".into()),
+            message: format!("file not found: {err}"),
+        })?;
     if !canonical_target.starts_with(&canonical_root) {
         return Err(HubError::InvalidInput {
             field: Some("relPath".into()),
@@ -302,7 +308,10 @@ fn read_repo_file(repo_root: &Path, rel_path: &str) -> Result<ProjectFileContent
     if meta.len() > MAX_READ_BYTES {
         return Err(HubError::InvalidInput {
             field: Some("relPath".into()),
-            message: format!("file exceeds the {} KiB preview limit", MAX_READ_BYTES / 1024),
+            message: format!(
+                "file exceeds the {} KiB preview limit",
+                MAX_READ_BYTES / 1024
+            ),
         });
     }
     let bytes = std::fs::read(&canonical_target).map_err(|err| HubError::InvalidInput {
@@ -379,8 +388,11 @@ mod tests {
         std::fs::write(root.join("README.md"), "# Hello\nWorld\n").expect("write readme");
         std::fs::write(root.join("src/main.rs"), "fn main() {}\n").expect("write main");
         std::fs::write(root.join(".git/HEAD"), "ref: refs/heads/main\n").expect("write git");
-        std::fs::write(root.join("node_modules/pkg/index.js"), "module.exports = {};")
-            .expect("write nm");
+        std::fs::write(
+            root.join("node_modules/pkg/index.js"),
+            "module.exports = {};",
+        )
+        .expect("write nm");
 
         let listed = list_repo_files(&root).expect("list");
         let paths: Vec<&str> = listed.iter().map(|e| e.rel_path.as_str()).collect();

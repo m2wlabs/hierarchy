@@ -12,6 +12,8 @@ import Tabs from "@/components/ui/Tabs";
 import AgentsPanel from "@/components/dashboard/AgentsPanel";
 import { HubErrorAlert, LoadingLine } from "@/components/dashboard/HubStates";
 import HierarchySettingsPanel from "@/components/settings/HierarchySettingsPanel";
+import ModelPanel from "@/components/settings/ModelPanel";
+import ProvidersPanel from "@/components/settings/ProvidersPanel";
 import ReviewPolicyForm from "@/components/settings/ReviewPolicyForm";
 import type { SettingsScreenId } from "@/components/settings/settingsData";
 import type { BudgetDto } from "@/lib/hub/bindings/BudgetDto";
@@ -840,6 +842,14 @@ export default function LiveSettingsPanel({
 
   if (screen === "hierarchy") {
     return <HierarchySettingsPanel activeTab={activeTab} />;
+  }
+
+  if (screen === "providers") {
+    return <ProvidersPanel activeTab={activeTab} />;
+  }
+
+  if (screen === "model") {
+    return <ModelPanel activeTab={activeTab} />;
   }
 
   if (screen === "appearance" && (activeTab === 0 || activeTab === 1)) {

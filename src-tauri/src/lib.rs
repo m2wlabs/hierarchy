@@ -180,6 +180,20 @@ pub fn run() {
             commands::phase3::project_pause,
             commands::phase3::task_guidance,
             commands::phase3::project_reveal,
+            commands::providers::provider_list,
+            commands::providers::provider_set_api_key,
+            commands::providers::provider_oauth_start,
+            commands::providers::provider_oauth_complete,
+            commands::providers::provider_oauth_cancel,
+            commands::providers::provider_cli_detect,
+            commands::providers::provider_cli_import,
+            commands::providers::provider_disconnect,
+            commands::providers::provider_custom_upsert,
+            commands::providers::provider_custom_delete,
+            commands::providers::provider_test_connection,
+            commands::providers::provider_refresh_models,
+            commands::providers::tier_route_list,
+            commands::providers::tier_route_set,
         ])
         .run(tauri::generate_context!())
         .expect("error while building tauri application");

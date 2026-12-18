@@ -83,6 +83,28 @@ function HierarchyProfileWorkspace({
   const [draftParent, setDraftParent] = useState<string | "human">("human");
   const [draftProvider, setDraftProvider] = useState("");
   const [draftModel, setDraftModel] = useState("");
+  const providersQuery = useHubQuery(
+    "providers",
+    () => hub.providerList(workspaceId ?? ""),
+    { enabled: available && Boolean(workspaceId) },
+  );
+  const liveProviders = providersQuery.data ?? [];
+  const selectedProvider = liveProviders.find((provider) => provider.id === draftProvider);
+  const providerSelectOptions = [
+    "Inherit tier default",
+    ...liveProviders.map((provider) => provider.display_name),
+    ...(draftProvider && !selectedProvider ? [draftProvider] : []),
+  ];
+  const providerSelectValue = selectedProvider
+    ? selectedProvider.display_name
+    : draftProvider || "Inherit tier default";
+  const modelIds = selectedProvider?.models.map((model) => model.model_id) ?? [];
+  const modelSelectOptions = [
+    "Inherit tier default",
+    ...modelIds,
+    ...(draftModel && !modelIds.includes(draftModel) ? [draftModel] : []),
+  ];
+  const modelSelectValue = draftModel || "Inherit tier default";
   const [draftCapabilities, setDraftCapabilities] = useState("");
   const [draftInstructions, setDraftInstructions] = useState("");
   const [draftMaxTasks, setDraftMaxTasks] = useState("1");
@@ -626,17 +648,35 @@ function HierarchyProfileWorkspace({
                     if (found) setDraftParent(found.id);
                   }}
                 />
-                <Input
+                <Select
                   label="Provider override (optional)"
-                  placeholder="Inherit tier default"
-                  value={draftProvider}
-                  onChange={(e) => setDraftProvider(e.target.value)}
+                  options={providerSelectOptions}
+                  value={providerSelectValue}
+                  onChange={(label) => {
+                    if (label === "Inherit tier default") {
+                      setDraftProvider("");
+                      setDraftModel("");
+                      return;
+                    }
+                    const next = liveProviders.find((provider) => provider.display_name === label);
+                    if (!next) {
+                      setDraftProvider(label);
+                      return;
+                    }
+                    setDraftProvider(next.id);
+                    if (!next.models.some((model) => model.model_id === draftModel)) {
+                      setDraftModel("");
+                    }
+                  }}
                 />
-                <Input
+                <Select
                   label="Model override (optional)"
-                  placeholder="e.g. claude-sonnet-4-5"
-                  value={draftModel}
-                  onChange={(e) => setDraftModel(e.target.value)}
+                  options={modelSelectOptions}
+                  value={modelSelectValue}
+                  disabled={!selectedProvider && !draftModel}
+                  onChange={(modelId) =>
+                    setDraftModel(modelId === "Inherit tier default" ? "" : modelId)
+                  }
                 />
                 <Input
                   label="Capabilities (comma separated)"

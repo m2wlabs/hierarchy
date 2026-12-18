@@ -69,6 +69,13 @@ export const HUB_EVENT_KINDS = [
   "agent.token_revoked",
   "recovery.inconsistent_tasks",
   "mcp.status",
+  "provider.connected",
+  "provider.disconnected",
+  "provider.auth_expired",
+  "provider.health_changed",
+  "provider.models_refreshed",
+  "provider.route_changed",
+  "provider.fallback_triggered",
 ] as const;
 
 export type HubEventKind = (typeof HUB_EVENT_KINDS)[number];

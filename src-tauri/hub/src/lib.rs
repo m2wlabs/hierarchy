@@ -23,6 +23,7 @@ pub mod logging;
 pub mod mcp;
 pub mod plan;
 pub mod project;
+pub mod providers;
 pub mod review;
 pub mod security;
 pub mod settings;
@@ -49,6 +50,7 @@ pub struct Hub {
     secrets: Box<dyn SecretStore>,
     events: EventBus,
     data_dir: PathBuf,
+    providers: providers::ProviderRuntime,
 }
 
 /// Run synchronous Hub work on Tokio's blocking pool so DB waits and slow git
@@ -77,6 +79,7 @@ impl Hub {
             secrets,
             events: EventBus::default(),
             data_dir,
+            providers: providers::ProviderRuntime::default(),
         }
     }
 
@@ -94,6 +97,12 @@ impl Hub {
 
     pub fn events(&self) -> &EventBus {
         &self.events
+    }
+
+    /// Process-wide provider runtime: pending OAuth sessions, circuit breakers
+    /// and single-flight refresh locks.
+    pub fn providers(&self) -> &providers::ProviderRuntime {
+        &self.providers
     }
 
     /// Directory for Hierarchy-owned state (database, logs, worktrees).

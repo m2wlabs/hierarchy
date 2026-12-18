@@ -715,3 +715,41 @@ to the owner instead of being decided here.
 - **Merged error code:** verify-command and hook merge-check failures use
   `merge_check_failed` (documented in `ui-contract.md`); other merge failures
   stay `merge.failed`.
+
+## P4-A Providers & tier routing
+
+- **Chunked Keychain credential format:** `provider:<id>:cred` holds an index
+  `HBC1 <generation> <count>`; chunks are `<name>#<gen>#<i>` with base64
+  URL-safe payloads of <= 900 UTF-16 code units. Writes use a fresh generation
+  and delete the previous generation after the new one is complete, so a
+  partial write never corrupts the live credential. Credentials are JSON
+  (`api_key` or OAuth token set) and never appear in SQLite, events, audit
+  payloads or DTOs; summaries expose only `key_preview`/`account_label`.
+- **Custom provider key requirement:** `CustomProviderInputDto.requires_key`
+  maps to provider `kind` (`custom` = key required, `local` = no key).
+  `local_only_safe` is computed from a loopback base URL (`localhost`,
+  `127.0.0.1`, `::1`). Non-loopback custom URLs must be `https://`; plain
+  `http://` is allowed only for loopback. Secret-looking custom header names
+  are rejected; credentials belong in the API key field.
+- **Local-only projects:** project-scope setting `project.local_only` (bool)
+  makes the router fail closed with `provider.local_only_blocked` when no
+  chain entry resolves to a loopback provider.
+- **Transport auth:** API keys use `x-api-key` + `anthropic-version:
+  2023-06-01` (Anthropic), `x-goog-api-key` (Gemini) or `Authorization:
+  Bearer` (OpenAI-compatible); OAuth always uses Bearer. DPoP uses ES256 via
+  pure-Rust `p256`; reqwest uses `native-tls` (no cmake/aws-lc-rs needed on
+  this machine).
+- **Price refresh:** `price_table_set` upserts on `(provider, model,
+  effective_from)` so a same-millisecond discovery refresh updates the row
+  instead of failing a UNIQUE constraint.
+- **Async services:** async provider service functions take `Arc<Hub>` and
+  wrap sync DB/keychain steps in `hierarchy_hub::blocking`; sync service
+  functions are called from `commands::hub_blocking` in Tauri commands.
+- **Tauri HTTP client:** the shell crate depends on `reqwest` directly
+  (`json`, `form`, `native-tls`) to build the command HTTP client.
+- **UI:** `ProvidersPanel` (Accounts, API keys, Custom endpoints, Local
+  models) and `ModelPanel` (Main model, Tier models, Fallback models,
+  Auxiliary models, Delegation; workspace/project scope toggle) are wired
+  into `LiveSettingsPanel`; `HierarchySettingsPanel` provider/model overrides
+  are live Selects fed by `provider_list` with an "Inherit tier default"
+  option.

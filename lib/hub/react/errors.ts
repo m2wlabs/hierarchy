@@ -124,6 +124,98 @@ export function hubErrorCopy(
       retryLabel: "Retry",
     };
   }
+  if (code.startsWith("provider.")) {
+    if (code === "provider.local_only_blocked") {
+      return {
+        title: "Blocked by local-only mode",
+        text: "This project only allows loopback local providers. Cloud providers are rejected.",
+        blocking: false,
+        retryable: false,
+        retryLabel: "Retry",
+      };
+    }
+    if (code === "provider.not_configured") {
+      return {
+        title: "No model route configured",
+        text: "Add a provider and model chain in Settings > Model before running agents.",
+        blocking: false,
+        retryable: false,
+        retryLabel: "Retry",
+      };
+    }
+    if (code === "provider.not_connected") {
+      return {
+        title: "Provider not connected",
+        text: "Connect an account or add an API key in Settings > Providers.",
+        blocking: false,
+        retryable: false,
+        retryLabel: "Retry",
+      };
+    }
+    if (code === "provider.not_found") {
+      return {
+        title: "Provider not found",
+        text: "The provider no longer exists in this workspace.",
+        blocking: false,
+        retryable: false,
+        retryLabel: "Retry",
+      };
+    }
+    if (code === "provider.auth_expired") {
+      return {
+        title: "Provider sign-in expired",
+        text: "Reconnect the provider account or replace its API key in Settings > Providers.",
+        blocking: false,
+        retryable: false,
+        retryLabel: "Retry",
+      };
+    }
+    if (code === "provider.oauth_session_not_found") {
+      return {
+        title: "Sign-in session expired",
+        text: "Start the sign-in flow again.",
+        blocking: false,
+        retryable: false,
+        retryLabel: "Retry",
+      };
+    }
+    if (code === "provider.oauth_failed") {
+      return {
+        title: "Sign-in failed",
+        text: "The provider rejected the sign-in. Try again or use an API key.",
+        blocking: false,
+        retryable: false,
+        retryLabel: "Retry",
+      };
+    }
+    if (code === "provider.rate_limited") {
+      return {
+        title: "Provider rate limit",
+        text: "The provider is rate limited. Wait a moment or add a fallback route.",
+        blocking: false,
+        retryable: true,
+        retryLabel: "Retry",
+      };
+    }
+    if (code === "provider.upstream_failed") {
+      return {
+        title: "Provider request failed",
+        text: "The provider returned an error or did not respond. Retry or check the fallback chain.",
+        blocking: false,
+        retryable: true,
+        retryLabel: "Retry",
+      };
+    }
+    if (code === "provider.request_invalid") {
+      return {
+        title: "Provider rejected the request",
+        text: "The request was not valid for this model or endpoint.",
+        blocking: false,
+        retryable: false,
+        retryLabel: "Retry",
+      };
+    }
+  }
   if (retryable) {
     return {
       title: "Temporary failure",

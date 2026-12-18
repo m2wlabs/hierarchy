@@ -425,6 +425,52 @@ pub fn retry_pending_enforcement(
 }
 
 /// Refuse a claim when the project is paused or a budget is exhausted.
+/// Pre-call budget gate for built-in inference. Rejects when any applicable
+/// project/task/stage budget is already at or over its limit.
+pub fn check_budget(hub: &Hub, project_id: ProjectId, task_id: Option<TaskId>) -> HubResult<()> {
+    hub.db()
+        .read(|conn| check_budget_in_conn(conn, project_id, task_id))
+}
+
+pub(crate) fn check_budget_in_conn(
+    conn: &Connection,
+    project_id: ProjectId,
+    task_id: Option<TaskId>,
+) -> HubResult<()> {
+    let mut scopes = Vec::new();
+    if let Some(task_id) = task_id {
+        scopes.push((BudgetScope::Task, task_id.to_string()));
+        let stage_id: Option<String> = conn
+            .query_row(
+                "SELECT ph.stage_id FROM tasks t JOIN phases ph ON ph.id = t.phase_id WHERE t.id = ?1",
+                [task_id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(stage_id) = stage_id {
+            scopes.push((BudgetScope::Stage, stage_id));
+        }
+    }
+    scopes.push((BudgetScope::Project, project_id.to_string()));
+
+    for (scope, scope_id) in scopes {
+        if let Some(budget) = budget_for(conn, scope, &scope_id)? {
+            let (used_cost, used_tokens) = usage_totals(conn, scope, &scope_id)?;
+            let over_cost = budget
+                .cost_limit_micro_usd
+                .is_some_and(|limit| used_cost >= limit);
+            let over_tokens = budget.token_limit.is_some_and(|limit| used_tokens >= limit);
+            if over_cost || over_tokens {
+                return Err(HubError::BudgetExhausted {
+                    scope: scope.as_str().to_string(),
+                    scope_id,
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn ensure_can_claim(conn: &Connection, task: &crate::task::Task) -> HubResult<()> {
     let Some((project_id, status)) = task_repo::project_of_task(conn, task.id)? else {
         return Ok(());

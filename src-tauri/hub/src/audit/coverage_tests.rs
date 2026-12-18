@@ -700,6 +700,51 @@ fn every_mutating_service_function_writes_an_audit_row() {
         guard::project_resume(&hub, project.id, &human).unwrap()
     });
 
+    // Phase 4: providers (Track A).
+    audited(&hub, "providers::set_api_key", || {
+        crate::providers::service::set_api_key(&hub, ws.id, "anthropic", "sk-ant-audit-1234", None)
+            .unwrap()
+    });
+    let custom_provider = audited(&hub, "providers::custom_upsert", || {
+        crate::providers::service::custom_upsert(
+            &hub,
+            ws.id,
+            crate::providers::service::CustomProviderInput {
+                id: None,
+                display_name: "Audit Custom".into(),
+                protocol: "openai-chat".into(),
+                base_url: "https://api.example.test/v1".into(),
+                requires_key: false,
+                api_key: None,
+                headers: std::collections::BTreeMap::new(),
+                models: vec![],
+            },
+        )
+        .unwrap()
+    });
+    audited(&hub, "providers::tier_route_set", || {
+        crate::providers::service::tier_route_set(
+            &hub,
+            crate::providers::RouteScope::Workspace,
+            &ws.id.to_string(),
+            crate::providers::TierRole::Leader,
+            vec![crate::providers::service::TierRouteEntry {
+                provider_id: "anthropic".into(),
+                model_id: "claude-sonnet-4".into(),
+                reasoning_effort: None,
+                context_override: None,
+                allow_cross_provider: true,
+            }],
+        )
+        .unwrap()
+    });
+    audited(&hub, "providers::disconnect", || {
+        crate::providers::service::disconnect(&hub, ws.id, "anthropic").unwrap()
+    });
+    audited(&hub, "providers::custom_delete", || {
+        crate::providers::service::custom_delete(&hub, ws.id, &custom_provider.id).unwrap()
+    });
+
     // Token revocation.
     audited(&hub, "agents::revoke_token", || {
         agents::revoke_token(&hub, specialist.agent.id).unwrap()

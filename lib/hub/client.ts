@@ -14,6 +14,14 @@ import type { AuditPageDto } from "./bindings/AuditPageDto";
 import type { BudgetDto } from "./bindings/BudgetDto";
 import type { BudgetInputDto } from "./bindings/BudgetInputDto";
 import type { BudgetUsageDto } from "./bindings/BudgetUsageDto";
+import type { CliHintDto } from "./bindings/CliHintDto";
+import type { CustomProviderInputDto } from "./bindings/CustomProviderInputDto";
+import type { OAuthStartDto } from "./bindings/OAuthStartDto";
+import type { ProviderSummaryDto } from "./bindings/ProviderSummaryDto";
+import type { RefreshModelsDto } from "./bindings/RefreshModelsDto";
+import type { TestConnectionDto } from "./bindings/TestConnectionDto";
+import type { TierRouteDto } from "./bindings/TierRouteDto";
+import type { TierRouteEntryDto } from "./bindings/TierRouteEntryDto";
 import type { EscalationDto } from "./bindings/EscalationDto";
 import type { EvidenceDto } from "./bindings/EvidenceDto";
 import type { HookDto } from "./bindings/HookDto";
@@ -125,6 +133,14 @@ export type EscalationAction =
   | "send_back_with_guidance"
   | "request_human";
 export type ReviewScope = "workspace" | "project" | "stage" | "phase" | "task";
+export type RouteScope = "workspace" | "project";
+export type ProviderTierRole =
+  | "leader"
+  | "reviewer"
+  | "specialist"
+  | "worker"
+  | "browser_subagent"
+  | "memory_extractor";
 export type HookScope = "global" | "plan" | "project" | "stage" | "phase" | "task";
 
 export const hub = {
@@ -345,6 +361,61 @@ export const hub = {
   mcpStatus: () => call<McpStatusDto>("mcp_status"),
   mcpStart: () => call<McpStatusDto>("mcp_start"),
   mcpStop: () => call<McpStatusDto>("mcp_stop"),
+
+  // Phase 4: providers, models & tier routing -----------------------------
+  providerList: (workspaceId: string) =>
+    call<ProviderSummaryDto[]>("provider_list", { workspaceId }),
+  providerSetApiKey: (
+    workspaceId: string,
+    providerId: string,
+    apiKey: string,
+    label?: string,
+  ) =>
+    call<ProviderSummaryDto>("provider_set_api_key", {
+      workspaceId,
+      providerId,
+      apiKey,
+      label: label ?? null,
+    }),
+  providerOauthStart: (workspaceId: string, providerId: string) =>
+    call<OAuthStartDto>("provider_oauth_start", { workspaceId, providerId }),
+  providerOauthComplete: (sessionId: string, manualCode?: string) =>
+    call<ProviderSummaryDto>("provider_oauth_complete", {
+      sessionId,
+      manualCode: manualCode ?? null,
+    }),
+  providerOauthCancel: (sessionId: string) =>
+    call<void>("provider_oauth_cancel", { sessionId }),
+  providerCliDetect: () => call<CliHintDto[]>("provider_cli_detect"),
+  providerCliImport: (workspaceId: string, providerId: string) =>
+    call<ProviderSummaryDto>("provider_cli_import", { workspaceId, providerId }),
+  providerDisconnect: (workspaceId: string, providerId: string) =>
+    call<ProviderSummaryDto>("provider_disconnect", { workspaceId, providerId }),
+  providerCustomUpsert: (
+    workspaceId: string,
+    input: CustomProviderInputDto,
+  ) =>
+    call<ProviderSummaryDto>("provider_custom_upsert", { workspaceId, input }),
+  providerCustomDelete: (workspaceId: string, providerId: string) =>
+    call<void>("provider_custom_delete", { workspaceId, providerId }),
+  providerTestConnection: (workspaceId: string, providerId: string) =>
+    call<TestConnectionDto>("provider_test_connection", { workspaceId, providerId }),
+  providerRefreshModels: (workspaceId: string, providerId: string) =>
+    call<RefreshModelsDto>("provider_refresh_models", { workspaceId, providerId }),
+  tierRouteList: (scope: RouteScope, scopeRef: string) =>
+    call<TierRouteDto[]>("tier_route_list", { scope, scopeRef }),
+  tierRouteSet: (
+    scope: RouteScope,
+    scopeRef: string,
+    role: ProviderTierRole,
+    chain: TierRouteEntryDto[],
+  ) =>
+    call<TierRouteDto[]>("tier_route_set", {
+      scope,
+      scopeRef,
+      role,
+      chain,
+    }),
 
   // Audit & diagnostics ---------------------------------------------------
   auditList: (filter: Partial<AuditFilterDto> = {}, limit = 100, offset = 0) =>
