@@ -299,6 +299,8 @@ pub fn lock(hub: &Hub, id: PlanVersionId, locked_by: &str) -> HubResult<PlanVers
         .project(project_id.to_string()),
     );
 
+    crate::graph::drift::create_plan_snapshot(hub, project_id, &id.to_string(), locked_by.trim())?;
+
     get(hub, id)
 }
 

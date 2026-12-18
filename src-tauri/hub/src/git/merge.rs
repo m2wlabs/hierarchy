@@ -292,12 +292,36 @@ fn run_verify_command(argv: &[String], worktree: &Path, timeout_seconds: u64) ->
     Ok(())
 }
 
+/// Phase 4 Track C: always hard-block merge when live edges or changed paths
+/// violate the locked Architecture Plan.
+pub struct ArchitectureDriftCheck;
+
+impl MergeCheck for ArchitectureDriftCheck {
+    fn name(&self) -> &'static str {
+        "architecture_drift"
+    }
+
+    fn check(&self, context: &MergeContext<'_>) -> HubResult<()> {
+        let project_id = context
+            .hub
+            .db()
+            .read(|conn| task_repo::project_of_task(conn, context.task.id))?
+            .map(|(id, _)| id)
+            .ok_or_else(|| HubError::MergeFailed {
+                reason: "task has no project".into(),
+            })?;
+        let paths = context.task.touches_paths();
+        crate::graph::drift::ensure_merge_allowed(context.hub, project_id, context.task.id, &paths)
+    }
+}
+
 /// Checks run before every merge.
 pub fn default_checks() -> Vec<Box<dyn MergeCheck>> {
     vec![
         Box::new(IntegrationClean),
         Box::new(HookMergeCheck),
         Box::new(VerifyCommandCheck),
+        Box::new(ArchitectureDriftCheck),
     ]
 }
 
@@ -553,6 +577,12 @@ pub fn merge_approved_task(hub: &Hub, task_id: TaskId) -> HubResult<MergeOutcome
                 ..Default::default()
             },
         )?;
+        // C3: auto-track merged files in the live codebase map. This never
+        // fails the merge; unmapped files are gated at phase close.
+        if let Err(err) = crate::graph::sync::sync_merged_task(hub, task_id, &outcome.changed_files)
+        {
+            tracing::warn!(task = %task_id, error = %err, "live map auto-sync failed");
+        }
 
         let task = hub.db().read(|conn| task_repo::get(conn, task_id))?;
         if let Some(task) = task

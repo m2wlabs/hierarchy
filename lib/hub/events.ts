@@ -84,6 +84,13 @@ export const HUB_EVENT_KINDS = [
   "memory.promoted",
   "memory.deleted",
   "terminal.output",
+  "graph.delta",
+  "graph.layout_saved",
+  "graph.drift_detected",
+  "graph.drift_resolved",
+  "graph.plan_locked",
+  "graph.change_order_proposed",
+  "graph.change_order_applied",
 ] as const;
 
 export type HubEventKind = (typeof HUB_EVENT_KINDS)[number];

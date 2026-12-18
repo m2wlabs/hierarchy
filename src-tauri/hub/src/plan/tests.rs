@@ -217,7 +217,10 @@ fn audit_records_import_and_lock() {
             Ok(rows)
         })
         .unwrap();
-    assert_eq!(actions, vec!["plan.imported", "plan.locked"]);
+    assert_eq!(
+        actions,
+        vec!["plan.imported", "plan.locked", "graph.plan_locked"]
+    );
 }
 
 #[test]

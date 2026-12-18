@@ -828,6 +828,149 @@ fn every_mutating_service_function_writes_an_audit_row() {
     audited(&hub, "memory::delete_memory", || {
         crate::memory::delete_memory(&hub, memory.id, &human).unwrap()
     });
+    // Phase 4: System Canvas (Track C).
+    let canvas_leader = Actor::agent("00000000-0000-7000-8000-0000000000cc", Tier::Leader);
+    let live_a = audited(&hub, "graph::upsert_node_json (live A)", || {
+        crate::graph::service::upsert_node_json(
+            &hub,
+            project.id,
+            crate::graph::GraphKind::Live,
+            &json!({ "label": "Audit live A", "zoom_level": 1, "lane": "service" }),
+            &canvas_leader,
+        )
+        .unwrap()["node"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    });
+    let live_b = audited(&hub, "graph::upsert_node_json (live B)", || {
+        crate::graph::service::upsert_node_json(
+            &hub,
+            project.id,
+            crate::graph::GraphKind::Live,
+            &json!({ "label": "Audit live B", "zoom_level": 1, "lane": "data" }),
+            &canvas_leader,
+        )
+        .unwrap()["node"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    });
+    let live_edge = audited(&hub, "graph::upsert_edge_json (live)", || {
+        crate::graph::service::upsert_edge_json(
+            &hub,
+            project.id,
+            crate::graph::GraphKind::Live,
+            &json!({ "source_id": live_a, "target_id": live_b, "edge_type": "calls" }),
+            &canvas_leader,
+        )
+        .unwrap()["edge"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    });
+    let live_edge_id: crate::ids::GraphEdgeId = live_edge.parse().unwrap();
+    let live_a_id: crate::ids::GraphNodeId = live_a.parse().unwrap();
+    let live_b_id: crate::ids::GraphNodeId = live_b.parse().unwrap();
+    audited(&hub, "graph::set_edge_waypoints", || {
+        crate::graph::service::set_edge_waypoints(
+            &hub,
+            project.id,
+            crate::graph::GraphKind::Live,
+            live_edge_id,
+            Some(&json!([{ "x": 10.0, "y": 20.0 }])),
+            &canvas_leader,
+        )
+        .unwrap()
+    });
+    audited(&hub, "graph::move_nodes_batch", || {
+        crate::graph::service::move_nodes_batch(
+            &hub,
+            project.id,
+            crate::graph::GraphKind::Live,
+            &[json!({ "id": live_a, "x": 50.0, "y": 60.0 })],
+            true,
+            &canvas_leader,
+        )
+        .unwrap()
+    });
+    audited(&hub, "graph::unpin_node", || {
+        crate::graph::service::unpin_node(
+            &hub,
+            project.id,
+            crate::graph::GraphKind::Live,
+            live_a_id,
+            &canvas_leader,
+        )
+        .unwrap()
+    });
+    audited(&hub, "graph::auto_layout", || {
+        crate::graph::service::auto_layout(
+            &hub,
+            project.id,
+            crate::graph::GraphKind::Live,
+            true,
+            &canvas_leader,
+        )
+        .unwrap()
+    });
+    audited(&hub, "graph::sync_live_map", || {
+        crate::graph::service::sync_live_map(
+            &hub,
+            project.id,
+            &json!({ "nodes": [], "edges": [] }),
+            &canvas_leader,
+        )
+        .unwrap()
+    });
+    audited(&hub, "graph::delete_edge_service", || {
+        crate::graph::service::delete_edge_service(
+            &hub,
+            project.id,
+            crate::graph::GraphKind::Live,
+            live_edge_id,
+            &canvas_leader,
+        )
+        .unwrap()
+    });
+    audited(&hub, "graph::delete_node_service", || {
+        crate::graph::service::delete_node_service(
+            &hub,
+            project.id,
+            crate::graph::GraphKind::Live,
+            live_b_id,
+            &canvas_leader,
+        )
+        .unwrap()
+    });
+    audited(&hub, "graph::upload_custom_icon", || {
+        crate::graph::service::upload_icon_json(
+            &hub,
+            "audit-icon",
+            r#"<svg viewBox="0 0 24 24"><path d="M0 0h24v24z"/></svg>"#,
+            &human,
+        )
+        .unwrap()
+    });
+    audited(&hub, "graph::snapshot_for_current_plan", || {
+        crate::graph::drift::snapshot_for_current_plan(&hub, project.id, "owner").unwrap()
+    });
+    let order = audited(&hub, "graph::propose_change_order", || {
+        crate::graph::drift::propose_change_order(
+            &hub,
+            project.id,
+            "audit order",
+            json!({}),
+            &canvas_leader,
+        )
+        .unwrap()
+    });
+    let order_id = order["id"].as_str().unwrap().to_string();
+    audited(&hub, "graph::apply_change_order", || {
+        crate::graph::drift::apply_change_order(&hub, &order_id, true, Some("audit"), &human)
+            .unwrap()
+    });
+
     // Token revocation.
     audited(&hub, "agents::revoke_token", || {
         agents::revoke_token(&hub, specialist.agent.id).unwrap()

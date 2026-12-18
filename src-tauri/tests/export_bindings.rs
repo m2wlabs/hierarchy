@@ -7,6 +7,10 @@ use hierarchy_lib::commands::agents::{AgentDto, IssuedTokenDto};
 use hierarchy_lib::commands::audit::{
     AuditFilterDto, AuditPageDto, AuditRecordDto, VerifyReportDto,
 };
+use hierarchy_lib::commands::canvas::{
+    GraphEdgeDto, GraphNodeDto, GraphSceneDto, GraphViolationDto, IconDto, PathTraceDto,
+    TraceDiagnosticDto,
+};
 use hierarchy_lib::commands::chat::{
     ChatSendDto, ConversationDto, MemoryDto, MemoryInputDto, MessageDto, TerminalRunDto,
 };
@@ -104,4 +108,11 @@ fn export_bindings() {
     MemoryDto::export_all(&cfg).unwrap();
     MemoryInputDto::export_all(&cfg).unwrap();
     TerminalRunDto::export_all(&cfg).unwrap();
+    GraphNodeDto::export_all(&cfg).unwrap();
+    GraphEdgeDto::export_all(&cfg).unwrap();
+    GraphViolationDto::export_all(&cfg).unwrap();
+    GraphSceneDto::export_all(&cfg).unwrap();
+    TraceDiagnosticDto::export_all(&cfg).unwrap();
+    PathTraceDto::export_all(&cfg).unwrap();
+    IconDto::export_all(&cfg).unwrap();
 }

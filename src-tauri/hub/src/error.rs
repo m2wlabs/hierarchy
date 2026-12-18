@@ -71,6 +71,13 @@ pub mod codes {
     pub const CONVERSATION_NOT_FOUND: &str = "chat.conversation_not_found";
     pub const MESSAGE_NOT_FOUND: &str = "chat.message_not_found";
     pub const MEMORY_NOT_FOUND: &str = "memory.not_found";
+    pub const CANVAS_UNMAPPED_FILES: &str = "canvas.unmapped_files_remaining";
+    pub const CANVAS_FILE_NOT_FOUND: &str = "canvas.file_not_found";
+    pub const ARCHITECTURE_DRIFT: &str = "architecture_drift";
+    pub const CANVAS_PLAN_LOCKED: &str = "canvas.plan_locked";
+    pub const CANVAS_CHANGE_ORDER_NOT_FOUND: &str = "canvas.change_order_not_found";
+    pub const CANVAS_ICON_NOT_FOUND: &str = "canvas.icon_not_found";
+    pub const CANVAS_INVALID_SVG: &str = "canvas.invalid_svg";
     pub const INTERNAL: &str = "internal";
 }
 
@@ -315,6 +322,30 @@ pub enum HubError {
     #[error("memory entry not found: {id}")]
     MemoryNotFound { id: String },
 
+    #[error("cannot close phase: {count} unmapped merged file(s) remain: {}", paths.join(", "))]
+    CanvasUnmappedFiles { count: usize, paths: Vec<String> },
+
+    #[error("file path does not exist in the integration worktree: {path}")]
+    CanvasFileNotFound { path: String },
+
+    #[error("architectural drift blocked merge: {message}")]
+    ArchitectureDrift {
+        message: String,
+        violations: Vec<serde_json::Value>,
+    },
+
+    #[error("architecture plan is locked: {message}")]
+    CanvasPlanLocked { message: String },
+
+    #[error("change order not found: {id}")]
+    CanvasChangeOrderNotFound { id: String },
+
+    #[error("icon not found: {library}:{name}")]
+    CanvasIconNotFound { library: String, name: String },
+
+    #[error("invalid SVG: {message}")]
+    CanvasInvalidSvg { message: String },
+
     #[error("internal error: {message}")]
     Internal { message: String },
 }
@@ -389,6 +420,13 @@ impl HubError {
             HubError::ConversationNotFound { .. } => codes::CONVERSATION_NOT_FOUND,
             HubError::MessageNotFound { .. } => codes::MESSAGE_NOT_FOUND,
             HubError::MemoryNotFound { .. } => codes::MEMORY_NOT_FOUND,
+            HubError::CanvasUnmappedFiles { .. } => codes::CANVAS_UNMAPPED_FILES,
+            HubError::CanvasFileNotFound { .. } => codes::CANVAS_FILE_NOT_FOUND,
+            HubError::ArchitectureDrift { .. } => codes::ARCHITECTURE_DRIFT,
+            HubError::CanvasPlanLocked { .. } => codes::CANVAS_PLAN_LOCKED,
+            HubError::CanvasChangeOrderNotFound { .. } => codes::CANVAS_CHANGE_ORDER_NOT_FOUND,
+            HubError::CanvasIconNotFound { .. } => codes::CANVAS_ICON_NOT_FOUND,
+            HubError::CanvasInvalidSvg { .. } => codes::CANVAS_INVALID_SVG,
             HubError::KeychainUnavailable { .. } => codes::KEYCHAIN_UNAVAILABLE,
             HubError::KeychainCorrupt { .. } => codes::KEYCHAIN_CORRUPT,
             HubError::KeychainMissingKey { .. } => codes::KEYCHAIN_MISSING_KEY,
@@ -412,6 +450,8 @@ impl HubError {
         match self {
             HubError::EvidenceInvalid { findings, .. } => Some(serde_json::json!(findings)),
             HubError::HookBlocked { findings, .. } => Some(serde_json::json!(findings)),
+            HubError::ArchitectureDrift { violations, .. } => Some(serde_json::json!(violations)),
+            HubError::CanvasUnmappedFiles { paths, .. } => Some(serde_json::json!(paths)),
             _ => None,
         }
     }

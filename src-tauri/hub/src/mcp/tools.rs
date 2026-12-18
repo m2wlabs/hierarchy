@@ -220,6 +220,69 @@ struct UpvoteMemoryArgs {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+struct CanvasGetGraphArgs {
+    project_id: String,
+    graph_kind: String,
+    zoom_level: Option<i64>,
+    parent_id: Option<String>,
+    only_unmapped: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct CanvasGetUnmappedArgs {
+    project_id: String,
+    phase_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct CanvasSearchIconsArgs {
+    query: String,
+    category: Option<String>,
+    limit: Option<i64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct CanvasUpsertNodesArgs {
+    project_id: String,
+    graph_kind: String,
+    nodes: Vec<Value>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct CanvasUpsertEdgesArgs {
+    project_id: String,
+    graph_kind: String,
+    edges: Vec<Value>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct CanvasSyncLiveMapArgs {
+    project_id: String,
+    batch: Value,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct CanvasTracePathArgs {
+    project_id: String,
+    graph_kind: String,
+    start_node_id: String,
+    direction: Option<String>,
+    max_depth: Option<i64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct CanvasCheckDriftArgs {
+    project_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct CanvasProposeChangeOrderArgs {
+    project_id: String,
+    rationale: String,
+    proposal: Value,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 struct ReportUsageArgs {
     project_id: String,
     task_id: Option<String>,
@@ -363,6 +426,51 @@ pub fn tool_definitions() -> Vec<Tool> {
             "upvote_memory",
             "Upvote a shared memory entry so useful lessons surface higher and can be promoted.",
             schema_of::<UpvoteMemoryArgs>(),
+        ),
+        Tool::new(
+            "canvas_get_graph",
+            "Read nodes, edges, open drift violations and lock state of the Architecture Plan or Live Codebase Map. Optional zoom_level, parent_id and only_unmapped filters.",
+            schema_of::<CanvasGetGraphArgs>(),
+        ),
+        Tool::new(
+            "canvas_get_unmapped",
+            "List live Z2 merged files in a project or phase that still have mapped_state='unmapped'. Leaders must map these before a phase can close.",
+            schema_of::<CanvasGetUnmappedArgs>(),
+        ),
+        Tool::new(
+            "canvas_search_icons",
+            "Search the offline architecture icon core pack and local icon cache by query and optional category.",
+            schema_of::<CanvasSearchIconsArgs>(),
+        ),
+        Tool::new(
+            "canvas_upsert_nodes",
+            "Create or update canvas nodes (Z0/Z1/Z2/Z3). Draft blueprint: human or chosen AI only while unlocked; live map: Leader only. Live file paths are verified on disk.",
+            schema_of::<CanvasUpsertNodesArgs>(),
+        ),
+        Tool::new(
+            "canvas_upsert_edges",
+            "Create or update typed orthogonal edges with protocol labels and evidence paths. Live edges run an immediate architecture drift check.",
+            schema_of::<CanvasUpsertEdgesArgs>(),
+        ),
+        Tool::new(
+            "canvas_sync_live_map",
+            "Leader-only atomic batch: map unmapped files into modules, upsert live modules/contracts/edges, verify every path on disk, and run the drift check.",
+            schema_of::<CanvasSyncLiveMapArgs>(),
+        ),
+        Tool::new(
+            "canvas_trace_path",
+            "Trace downstream, upstream or both directions from a node and return hop distances, traversed edges and structural diagnostics (cycles, dead ends, orphans, unguarded entrypoints, hotspots).",
+            schema_of::<CanvasTracePathArgs>(),
+        ),
+        Tool::new(
+            "canvas_check_drift",
+            "Return all open architectural drift violations and the unmapped file count/paths for a project.",
+            schema_of::<CanvasCheckDriftArgs>(),
+        ),
+        Tool::new(
+            "canvas_propose_change_order",
+            "Leader-only: propose a structured node/edge diff against the locked Architecture Plan for human approval.",
+            schema_of::<CanvasProposeChangeOrderArgs>(),
         ),
     ]
 }
@@ -1280,6 +1388,148 @@ fn dispatch(hub: &Hub, authed: &AuthedAgent, tool: &str, args: Value) -> HubResu
             let memory_id = parse_memory_id(&args.memory_id)?;
             let entry = crate::memory::upvote_memory(hub, memory_id, actor)?;
             Ok(json!({ "entry": crate::memory::entry_json(&entry) }))
+        }
+        "canvas_get_graph" => {
+            let args: CanvasGetGraphArgs = parse_args(args)?;
+            let project_id = parse_project_id(&args.project_id)?;
+            let kind: crate::graph::GraphKind = args
+                .graph_kind
+                .parse()
+                .map_err(|err: String| HubError::invalid_input(err))?;
+            let scene = crate::graph::service::load_scene(hub, project_id, kind)?;
+            let zoom = args.zoom_level;
+            let parent = args.parent_id.as_deref();
+            let only_unmapped = args.only_unmapped.unwrap_or(false);
+            let filter_node = |node: &Value| -> bool {
+                if let Some(z) = zoom
+                    && node.get("zoom_level").and_then(Value::as_i64) != Some(z)
+                {
+                    return false;
+                }
+                if let Some(parent) = parent
+                    && node.get("parent_id").and_then(Value::as_str) != Some(parent)
+                {
+                    return false;
+                }
+                !(only_unmapped
+                    && node.get("mapped_state").and_then(Value::as_str) != Some("unmapped"))
+            };
+            let nodes: Vec<Value> = scene.nodes.into_iter().filter(|n| filter_node(n)).collect();
+            let node_ids: std::collections::HashSet<&str> = nodes
+                .iter()
+                .filter_map(|n| n.get("id").and_then(Value::as_str))
+                .collect();
+            let edges: Vec<Value> = if zoom.is_some() || parent.is_some() || only_unmapped {
+                scene
+                    .edges
+                    .into_iter()
+                    .filter(|e| {
+                        let s = e.get("source_id").and_then(Value::as_str).unwrap_or("");
+                        let t = e.get("target_id").and_then(Value::as_str).unwrap_or("");
+                        node_ids.contains(s) && node_ids.contains(t)
+                    })
+                    .collect()
+            } else {
+                scene.edges
+            };
+            Ok(json!({
+                "project_id": scene.project_id,
+                "graph_kind": scene.graph_kind,
+                "nodes": nodes,
+                "edges": edges,
+                "violations": scene.violations,
+                "unmapped_count": scene.unmapped_count,
+                "plan_locked": scene.plan_locked,
+                "plan_version_id": scene.plan_version_id,
+            }))
+        }
+        "canvas_get_unmapped" => {
+            let args: CanvasGetUnmappedArgs = parse_args(args)?;
+            let project_id = parse_project_id(&args.project_id)?;
+            let nodes =
+                crate::graph::service::get_unmapped(hub, project_id, args.phase_id.as_deref())?;
+            Ok(json!({ "files": nodes, "count": nodes.len() }))
+        }
+        "canvas_search_icons" => {
+            let args: CanvasSearchIconsArgs = parse_args(args)?;
+            let icons = crate::graph::service::search_icons_json(
+                hub,
+                &args.query,
+                args.category.as_deref(),
+                args.limit,
+            )?;
+            Ok(json!({ "icons": icons }))
+        }
+        "canvas_upsert_nodes" => {
+            let args: CanvasUpsertNodesArgs = parse_args(args)?;
+            let project_id = parse_project_id(&args.project_id)?;
+            let kind: crate::graph::GraphKind = args
+                .graph_kind
+                .parse()
+                .map_err(|err: String| HubError::invalid_input(err))?;
+            let mut results = Vec::new();
+            for node in &args.nodes {
+                results.push(crate::graph::service::upsert_node_json(
+                    hub, project_id, kind, node, actor,
+                )?);
+            }
+            Ok(json!({ "nodes": results }))
+        }
+        "canvas_upsert_edges" => {
+            let args: CanvasUpsertEdgesArgs = parse_args(args)?;
+            let project_id = parse_project_id(&args.project_id)?;
+            let kind: crate::graph::GraphKind = args
+                .graph_kind
+                .parse()
+                .map_err(|err: String| HubError::invalid_input(err))?;
+            let mut results = Vec::new();
+            for edge in &args.edges {
+                results.push(crate::graph::service::upsert_edge_json(
+                    hub, project_id, kind, edge, actor,
+                )?);
+            }
+            Ok(json!({ "edges": results }))
+        }
+        "canvas_sync_live_map" => {
+            let args: CanvasSyncLiveMapArgs = parse_args(args)?;
+            let project_id = parse_project_id(&args.project_id)?;
+            crate::graph::service::sync_live_map(hub, project_id, &args.batch, actor)
+        }
+        "canvas_trace_path" => {
+            let args: CanvasTracePathArgs = parse_args(args)?;
+            let project_id = parse_project_id(&args.project_id)?;
+            let kind: crate::graph::GraphKind = args
+                .graph_kind
+                .parse()
+                .map_err(|err: String| HubError::invalid_input(err))?;
+            let start: crate::ids::GraphNodeId = args
+                .start_node_id
+                .parse()
+                .map_err(|_| HubError::invalid_input("bad start_node_id"))?;
+            crate::graph::service::trace_path_json(
+                hub,
+                project_id,
+                kind,
+                start,
+                args.direction.as_deref().unwrap_or("downstream"),
+                args.max_depth,
+            )
+        }
+        "canvas_check_drift" => {
+            let args: CanvasCheckDriftArgs = parse_args(args)?;
+            let project_id = parse_project_id(&args.project_id)?;
+            crate::graph::service::check_graph_drift(hub, project_id)
+        }
+        "canvas_propose_change_order" => {
+            let args: CanvasProposeChangeOrderArgs = parse_args(args)?;
+            let project_id = parse_project_id(&args.project_id)?;
+            crate::graph::drift::propose_change_order(
+                hub,
+                project_id,
+                &args.rationale,
+                args.proposal,
+                actor,
+            )
         }
         other => Err(HubError::InvalidInput {
             field: Some("name".into()),

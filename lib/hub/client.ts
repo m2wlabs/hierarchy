@@ -15,6 +15,11 @@ import type { BudgetDto } from "./bindings/BudgetDto";
 import type { BudgetInputDto } from "./bindings/BudgetInputDto";
 import type { BudgetUsageDto } from "./bindings/BudgetUsageDto";
 import type { ChatSendDto } from "./bindings/ChatSendDto";
+import type { GraphEdgeDto } from "./bindings/GraphEdgeDto";
+import type { GraphNodeDto } from "./bindings/GraphNodeDto";
+import type { GraphSceneDto } from "./bindings/GraphSceneDto";
+import type { IconDto } from "./bindings/IconDto";
+import type { PathTraceDto } from "./bindings/PathTraceDto";
 import type { CliHintDto } from "./bindings/CliHintDto";
 import type { ConversationDto } from "./bindings/ConversationDto";
 import type { MemoryDto } from "./bindings/MemoryDto";
@@ -527,6 +532,84 @@ export const hub = {
     call<TerminalRunDto>("terminal_run", { projectId, shell, command }),
   terminalKill: (runId: string) =>
     call<boolean>("terminal_kill", { runId }),
+
+  // Phase 4 Track C: System Canvas ----------------------------------------
+  canvasGraphLoad: (projectId: string, graphKind: "blueprint" | "live") =>
+    call<GraphSceneDto>("canvas_graph_load", { projectId, graphKind }),
+  canvasNodeUpsert: (
+    projectId: string,
+    graphKind: "blueprint" | "live",
+    node: Record<string, unknown>,
+  ) => call<GraphNodeDto>("canvas_node_upsert", { projectId, graphKind, node }),
+  canvasNodeDelete: (projectId: string, graphKind: "blueprint" | "live", nodeId: string) =>
+    call<void>("canvas_node_delete", { projectId, graphKind, nodeId }),
+  canvasNodeMoveBatch: (
+    projectId: string,
+    graphKind: "blueprint" | "live",
+    moves: Array<{ id: string; x: number; y: number; w?: number; h?: number; pinned?: boolean }>,
+    pin = true,
+  ) => call<GraphNodeDto[]>("canvas_node_move_batch", { projectId, graphKind, moves, pin }),
+  canvasNodeUnpin: (projectId: string, graphKind: "blueprint" | "live", nodeId: string) =>
+    call<GraphNodeDto>("canvas_node_unpin", { projectId, graphKind, nodeId }),
+  canvasEdgeUpsert: (
+    projectId: string,
+    graphKind: "blueprint" | "live",
+    edge: Record<string, unknown>,
+  ) => call<GraphEdgeDto>("canvas_edge_upsert", { projectId, graphKind, edge }),
+  canvasEdgeDelete: (projectId: string, graphKind: "blueprint" | "live", edgeId: string) =>
+    call<void>("canvas_edge_delete", { projectId, graphKind, edgeId }),
+  canvasEdgeSetWaypoints: (
+    projectId: string,
+    graphKind: "blueprint" | "live",
+    edgeId: string,
+    waypoints: Array<{ x: number; y: number }> | null,
+  ) =>
+    call<GraphEdgeDto>("canvas_edge_set_waypoints", {
+      projectId,
+      graphKind,
+      edgeId,
+      waypoints,
+    }),
+  canvasAutoLayout: (
+    projectId: string,
+    graphKind: "blueprint" | "live",
+    respectPins: boolean,
+  ) => call<GraphNodeDto[]>("canvas_auto_layout", { projectId, graphKind, respectPins }),
+  canvasPathTrace: (
+    projectId: string,
+    graphKind: "blueprint" | "live",
+    startNodeId: string,
+    direction: "downstream" | "upstream" | "both",
+  ) =>
+    call<PathTraceDto>("canvas_path_trace", {
+      projectId,
+      graphKind,
+      startNodeId,
+      direction,
+    }),
+  canvasPlanLockSnapshot: (projectId: string) =>
+    call<string>("canvas_plan_lock_snapshot", { projectId }),
+  canvasChangeOrderPropose: (
+    projectId: string,
+    rationale: string,
+    proposal: Record<string, unknown>,
+  ) => call<unknown>("canvas_change_order_propose", { projectId, rationale, proposal }),
+  canvasChangeOrderApply: (proposalId: string, approved: boolean, reason?: string) =>
+    call<unknown>("canvas_change_order_apply", {
+      proposalId,
+      approved,
+      reason: reason ?? null,
+    }),
+  canvasIconSearch: (query: string, category?: string, allowOnline = true) =>
+    call<IconDto[]>("canvas_icon_search", {
+      query,
+      category: category ?? null,
+      allowOnline,
+    }),
+  canvasIconFetch: (library: string, name: string) =>
+    call<IconDto>("canvas_icon_fetch", { library, name }),
+  canvasIconUpload: (name: string, svgText: string) =>
+    call<IconDto>("canvas_icon_upload", { name, svgText }),
 
   // Audit & diagnostics ---------------------------------------------------
   auditList: (filter: Partial<AuditFilterDto> = {}, limit = 100, offset = 0) =>

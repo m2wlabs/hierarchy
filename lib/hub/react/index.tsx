@@ -84,6 +84,7 @@ export function eventInvalidationPrefixes(kind: string): string[] | "*" {
     return ["conversations", "conversationMessages", "audit"];
   if (kind.startsWith("memory.")) return ["memory", "audit"];
   if (kind.startsWith("terminal.")) return [];
+  if (kind.startsWith("graph.")) return ["canvas", "projects", "plan", "audit"];
   return "*";
 }
 

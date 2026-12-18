@@ -63,6 +63,11 @@ pub fn advance_in_tx(
             continue;
         }
         if total > 0 && done == total {
+            // Phase freshness gate (C3): unmapped merged files block closing
+            // the phase until a Leader maps and connects them.
+            if !unmapped_files_in_phase(tx, &phase_id)?.is_empty() {
+                continue;
+            }
             tx.execute(
                 "UPDATE phases SET status = 'complete' WHERE id = ?1",
                 [&phase_id],
@@ -148,6 +153,32 @@ pub fn advance_in_tx(
     }
 
     Ok(report)
+}
+
+/// Live Z2 file nodes merged for this phase that still need a Leader mapping.
+pub fn unmapped_files_in_phase(conn: &Connection, phase_id: &str) -> HubResult<Vec<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT coalesce(path, label) FROM graph_nodes
+         WHERE graph_kind = 'live' AND zoom_level = 2 AND mapped_state = 'unmapped'
+           AND phase_id = ?1 ORDER BY path, label",
+    )?;
+    let rows = stmt
+        .query_map([phase_id], |row| row.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+/// Explicit phase-close gate used by tests and callers: returns
+/// `canvas.unmapped_files_remaining` when the leader still has files to map.
+pub fn ensure_phase_complete_allowed(conn: &Connection, phase_id: &str) -> HubResult<()> {
+    let paths = unmapped_files_in_phase(conn, phase_id)?;
+    if paths.is_empty() {
+        return Ok(());
+    }
+    Err(HubError::CanvasUnmappedFiles {
+        count: paths.len(),
+        paths,
+    })
 }
 
 fn stage_can_complete(

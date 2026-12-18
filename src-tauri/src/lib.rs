@@ -207,6 +207,22 @@ pub fn run() {
             commands::chat::memory_delete,
             commands::chat::terminal_run,
             commands::chat::terminal_kill,
+            commands::canvas::canvas_graph_load,
+            commands::canvas::canvas_node_upsert,
+            commands::canvas::canvas_node_delete,
+            commands::canvas::canvas_node_move_batch,
+            commands::canvas::canvas_node_unpin,
+            commands::canvas::canvas_edge_upsert,
+            commands::canvas::canvas_edge_delete,
+            commands::canvas::canvas_edge_set_waypoints,
+            commands::canvas::canvas_auto_layout,
+            commands::canvas::canvas_path_trace,
+            commands::canvas::canvas_plan_lock_snapshot,
+            commands::canvas::canvas_change_order_propose,
+            commands::canvas::canvas_change_order_apply,
+            commands::canvas::canvas_icon_search,
+            commands::canvas::canvas_icon_fetch,
+            commands::canvas::canvas_icon_upload,
         ])
         .run(tauri::generate_context!())
         .expect("error while building tauri application");

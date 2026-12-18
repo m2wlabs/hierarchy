@@ -1431,3 +1431,194 @@ async fn phase4_chat_and_memory_mcp_tools_respect_isolation_and_redaction() {
     reviewer.cancel().await.ok();
     fx.manager.stop(&fx.hub).await.unwrap();
 }
+
+#[tokio::test]
+async fn phase4_canvas_mcp_tools_enforce_roles_and_file_verification() {
+    use hierarchy_hub::graph::GraphKind;
+    use hierarchy_hub::graph::repo::{self, NewCanvasNode};
+
+    let fx = setup().await;
+    let worker = connect(&fx.url, &fx.worker_token).await;
+    // reviewer_token in this fixture is issued with Tier::Leader.
+    let leader = connect(&fx.url, &fx.reviewer_token).await;
+
+    let (is_error, blueprints) = call(
+        &worker,
+        "canvas_upsert_nodes",
+        json!({
+            "project_id": fx.project_id.to_string(),
+            "graph_kind": "blueprint",
+            "nodes": [{ "label": "Nope", "zoom_level": 0 }]
+        }),
+    )
+    .await;
+    assert!(is_error, "worker must not edit blueprint: {blueprints}");
+    assert_eq!(error_code(&blueprints), "state.forbidden");
+
+    let (is_error, live) = call(
+        &leader,
+        "canvas_upsert_nodes",
+        json!({
+            "project_id": fx.project_id.to_string(),
+            "graph_kind": "live",
+            "nodes": [{ "label": "Core Module", "zoom_level": 1, "lane": "service", "node_type": "module" }]
+        }),
+    )
+    .await;
+    assert!(!is_error, "{live}");
+    let module_id = live["nodes"][0]["node"]["id"].as_str().unwrap().to_string();
+
+    let (is_error, fake) = call(
+        &leader,
+        "canvas_upsert_nodes",
+        json!({
+            "project_id": fx.project_id.to_string(),
+            "graph_kind": "live",
+            "nodes": [{ "label": "Fake", "zoom_level": 2, "node_type": "file", "path": "does/not/exist.rs" }]
+        }),
+    )
+    .await;
+    assert!(is_error, "{fake}");
+    assert_eq!(error_code(&fake), "canvas.file_not_found");
+
+    let now = fx.hub.clock().now_ms();
+    let unmapped = fx
+        .hub
+        .db()
+        .write(|tx| {
+            repo::insert_canvas_node(
+                tx,
+                NewCanvasNode {
+                    project_id: fx.project_id,
+                    graph_kind: GraphKind::Live,
+                    node_type: "file".into(),
+                    label: "README.md".into(),
+                    parent_id: None,
+                    path: Some("README.md".into()),
+                    plan_task_id: None,
+                    status: Some("approved".into()),
+                    metadata_json: None,
+                    zoom_level: 2,
+                    lane: None,
+                    icon_library: None,
+                    icon_name: None,
+                    icon_palette: false,
+                    pinned: false,
+                    mapped_state: Some("unmapped".into()),
+                    blueprint_node_id: None,
+                    path_globs_json: None,
+                    contract_kind: None,
+                    agent_id: None,
+                    phase_id: None,
+                    updated_by: Some("system".into()),
+                },
+                now,
+            )
+        })
+        .unwrap();
+
+    let (is_error, pending) = call(
+        &leader,
+        "canvas_get_unmapped",
+        json!({ "project_id": fx.project_id.to_string() }),
+    )
+    .await;
+    assert!(!is_error, "{pending}");
+    assert_eq!(pending["count"], 1);
+
+    let (is_error, synced) = call(
+        &leader,
+        "canvas_sync_live_map",
+        json!({
+            "project_id": fx.project_id.to_string(),
+            "batch": {
+                "map_files": [{ "node_id": unmapped.id.to_string(), "parent_id": module_id }]
+            }
+        }),
+    )
+    .await;
+    assert!(!is_error, "{synced}");
+    assert_eq!(synced["unmapped"], 0);
+
+    let (is_error, fake_batch) = call(
+        &leader,
+        "canvas_sync_live_map",
+        json!({
+            "project_id": fx.project_id.to_string(),
+            "batch": { "nodes": [{ "label": "X", "zoom_level": 2, "path": "fake/file.rs" }] }
+        }),
+    )
+    .await;
+    assert!(is_error, "{fake_batch}");
+    assert_eq!(error_code(&fake_batch), "canvas.file_not_found");
+
+    let (is_error, icons) = call(
+        &worker,
+        "canvas_search_icons",
+        json!({ "query": "postgres" }),
+    )
+    .await;
+    assert!(!is_error, "{icons}");
+    assert!(!icons["icons"].as_array().unwrap().is_empty());
+
+    let (is_error, graph) = call(
+        &leader,
+        "canvas_get_graph",
+        json!({ "project_id": fx.project_id.to_string(), "graph_kind": "live", "only_unmapped": true }),
+    )
+    .await;
+    assert!(!is_error, "{graph}");
+    assert_eq!(graph["nodes"].as_array().unwrap().len(), 0);
+
+    let (is_error, drift) = call(
+        &worker,
+        "canvas_check_drift",
+        json!({ "project_id": fx.project_id.to_string() }),
+    )
+    .await;
+    assert!(!is_error, "{drift}");
+    assert_eq!(drift["unmapped_count"], 0);
+
+    let (is_error, proposed) = call(
+        &worker,
+        "canvas_propose_change_order",
+        json!({
+            "project_id": fx.project_id.to_string(),
+            "rationale": "worker should not propose",
+            "proposal": {}
+        }),
+    )
+    .await;
+    assert!(is_error, "{proposed}");
+    assert_eq!(error_code(&proposed), "state.forbidden");
+    let (is_error, proposed) = call(
+        &leader,
+        "canvas_propose_change_order",
+        json!({
+            "project_id": fx.project_id.to_string(),
+            "rationale": "leader proposes",
+            "proposal": {}
+        }),
+    )
+    .await;
+    assert!(!is_error, "{proposed}");
+    assert_eq!(proposed["status"], "pending");
+
+    let (is_error, traced) = call(
+        &leader,
+        "canvas_trace_path",
+        json!({
+            "project_id": fx.project_id.to_string(),
+            "graph_kind": "live",
+            "start_node_id": module_id,
+            "direction": "downstream"
+        }),
+    )
+    .await;
+    assert!(!is_error, "{traced}");
+    assert!(!traced["visited_node_ids"].as_array().unwrap().is_empty());
+
+    worker.cancel().await.ok();
+    leader.cancel().await.ok();
+    fx.manager.stop(&fx.hub).await.unwrap();
+}

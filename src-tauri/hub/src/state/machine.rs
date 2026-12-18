@@ -564,6 +564,11 @@ impl Hub {
         if let Some(plan) = result.plan_version_id {
             advance::publish_advance_events(self, plan, now, &result.advance);
         }
+        if let Ok(Some(task)) = self.db().read(|conn| repo::get(conn, task_id))
+            && let Err(err) = crate::graph::sync::sync_task_state(self, &task)
+        {
+            tracing::warn!(task = %task_id, error = %err, "graph task status sync failed");
+        }
 
         Ok(result)
     }
