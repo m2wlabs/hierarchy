@@ -2,7 +2,6 @@
 
 import Switch from "@/components/ui/Switch";
 import { TablerIcon } from "@/components/ui/Icon";
-import type { SettingsRow } from "./settingsData";
 
 export function SettingsToggleRow({
   title,
@@ -82,10 +81,12 @@ export function SettingsActionRow({
   title,
   description,
   actionLabel,
+  onAction,
 }: {
   title: string;
   description: string;
   actionLabel: string;
+  onAction?: () => void;
 }) {
   return (
     <div className="s-row s-row--card">
@@ -93,7 +94,7 @@ export function SettingsActionRow({
         <span className="s-row__title">{title}</span>
         <span className="s-row__desc">{description}</span>
       </div>
-      <button type="button" className="s-action">
+      <button type="button" className="s-action" onClick={onAction}>
         {actionLabel}
       </button>
     </div>
@@ -104,10 +105,12 @@ export function SettingsDangerRow({
   title,
   description,
   actionLabel,
+  onAction,
 }: {
   title: string;
   description: string;
   actionLabel: string;
+  onAction?: () => void;
 }) {
   return (
     <div className="s-row s-row--card">
@@ -115,7 +118,7 @@ export function SettingsDangerRow({
         <span className="s-row__title">{title}</span>
         <span className="s-row__desc">{description}</span>
       </div>
-      <button type="button" className="s-action s-action--danger">
+      <button type="button" className="s-action s-action--danger" onClick={onAction}>
         {actionLabel}
       </button>
     </div>
@@ -167,11 +170,13 @@ export function SettingsAccountRow({
   description,
   connected,
   actionLabel,
+  onAction,
 }: {
   title: string;
   description: string;
   connected: boolean;
   actionLabel: string;
+  onAction?: () => void;
 }) {
   return (
     <div className="s-row s-row--card">
@@ -183,7 +188,7 @@ export function SettingsAccountRow({
         <span className={`s-status-pill${connected ? " s-status-pill--connected" : ""}`}>
           {connected ? "Connected" : "Not connected"}
         </span>
-        <button type="button" className="s-account-action">
+        <button type="button" className="s-account-action" onClick={onAction}>
           {actionLabel}
         </button>
       </div>
@@ -212,57 +217,4 @@ export function SettingsVersionRow({
       <span className="s-version__tag">{tag}</span>
     </div>
   );
-}
-
-export function SettingsRowView({ row }: { row: SettingsRow }) {
-  switch (row.kind) {
-    case "toggle":
-      return (
-        <SettingsToggleRow
-          title={row.title}
-          description={row.description}
-          defaultOn={row.defaultOn}
-          variant={row.variant}
-        />
-      );
-    case "select":
-      return <SettingsSelectRow title={row.title} description={row.description} value={row.value} />;
-    case "input":
-      return <SettingsInputRow title={row.title} description={row.description} value={row.value} />;
-    case "action":
-      return (
-        <SettingsActionRow
-          title={row.title}
-          description={row.description}
-          actionLabel={row.actionLabel}
-        />
-      );
-    case "danger":
-      return (
-        <SettingsDangerRow
-          title={row.title}
-          description={row.description}
-          actionLabel={row.actionLabel}
-        />
-      );
-    case "list":
-      return <SettingsListRow title={row.title} description={row.description} value={row.value} />;
-    case "key":
-      return (
-        <SettingsKeyRow title={row.title} description={row.description} shortcut={row.shortcut} />
-      );
-    case "account":
-      return (
-        <SettingsAccountRow
-          title={row.title}
-          description={row.description}
-          connected={row.connected}
-          actionLabel={row.actionLabel}
-        />
-      );
-    case "version":
-      return <SettingsVersionRow title={row.title} meta={row.meta} tag={row.tag} />;
-    default:
-      return null;
-  }
 }

@@ -473,7 +473,7 @@ export default function ModelPanel({ activeTab = 0 }: { activeTab?: number }) {
         <Alert
           tone="warning"
           title="No providers available"
-          text="Add a provider in Settings → Providers before saving a route."
+          text="Add a provider in Settings → Models & Cost → Providers before saving a route."
         />
       ) : null}
 

@@ -126,6 +126,10 @@
   --inner-sidebar-w: 176px;
   --right-sidebar-w: 261px;
   --right-pane-w: 540px;
+  --settings-modal-w: 1040px;
+  --settings-modal-h: 740px;
+  --settings-sidebar-w: 224px;
+  --settings-foot-h: 36px;
   --control-22: 22px;
   --control-24: 24px;
   --control-26: 26px;

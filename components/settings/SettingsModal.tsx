@@ -1,20 +1,21 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import Breadcrumb from "@/components/ui/Breadcrumb";
 import Button from "@/components/ui/Button";
 import IconButton from "@/components/ui/IconButton";
 import NavItem from "@/components/ui/NavItem";
 import ScrollArea from "@/components/ui/ScrollArea";
 import Search from "@/components/ui/Search";
 import Tabs from "@/components/ui/Tabs";
-import { TablerIcon } from "@/components/ui/Icon";
+import { useHub } from "@/lib/hub/react";
+import { useHubWorkspace } from "@/lib/hub/react/workspace";
 import {
-  SETTINGS_NAV,
+  SETTINGS_NAV_GROUPS,
   SETTINGS_SCREENS,
   type SettingsScreenId,
 } from "./settingsData";
 import LiveSettingsPanel from "./LiveSettingsPanel";
-import SettingsSection from "./SettingsSection";
 
 export type SettingsModalProps = {
   screen: SettingsScreenId;
@@ -28,9 +29,9 @@ export default function SettingsModal({
   onClose,
 }: SettingsModalProps) {
   const bodyRef = useRef<HTMLDivElement>(null);
-  const current = SETTINGS_SCREENS[screen];
-  const [appearanceOpen, setAppearanceOpen] = useState(screen === "appearance");
-  const [appearanceSubitem, setAppearanceSubitem] = useState(0);
+  const { available } = useHub();
+  const { workspace } = useHubWorkspace();
+  const current = SETTINGS_SCREENS[screen] ?? SETTINGS_SCREENS.hierarchy;
   const [searchQuery, setSearchQuery] = useState("");
   const [tabState, setTabState] = useState<{ screen: SettingsScreenId; index: number }>({
     screen,
@@ -38,25 +39,27 @@ export default function SettingsModal({
   });
 
   const activeTab = tabState.screen === screen ? tabState.index : 0;
-  const panelTab = screen === "appearance" ? appearanceSubitem : activeTab;
   const setActiveTab = (index: number) => setTabState({ screen, index });
 
-  const filteredNav = searchQuery.trim()
-    ? SETTINGS_NAV.filter((item) => {
-        const needle = searchQuery.trim().toLowerCase();
-        const meta = SETTINGS_SCREENS[item.id];
-        if (item.label.toLowerCase().includes(needle)) return true;
-        if (meta.description.toLowerCase().includes(needle)) return true;
-        if (meta.tabs?.some((tab) => tab.toLowerCase().includes(needle))) return true;
-        if (item.kind === "section" && item.subitems.some((sub) => sub.toLowerCase().includes(needle))) return true;
-        return false;
-      })
-    : SETTINGS_NAV;
+  const needle = searchQuery.trim().toLowerCase();
+  const filteredGroups = SETTINGS_NAV_GROUPS.map((group) => ({
+    ...group,
+    items: needle
+      ? group.items.filter((item) => {
+          const meta = SETTINGS_SCREENS[item.id];
+          if (item.label.toLowerCase().includes(needle)) return true;
+          if (meta.description.toLowerCase().includes(needle)) return true;
+          if (meta.tabs.some((tab) => tab.toLowerCase().includes(needle))) return true;
+          if (meta.keywords.some((keyword) => keyword.includes(needle))) return true;
+          return false;
+        })
+      : group.items,
+  })).filter((group) => group.items.length > 0);
 
   useEffect(() => {
     const region = bodyRef.current;
     if (region) region.scrollTop = 0;
-  }, [screen, panelTab]);
+  }, [screen, activeTab]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -68,6 +71,8 @@ export default function SettingsModal({
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [onClose]);
+
+  const scopeLabel = workspace ? `Workspace · ${workspace.name}` : "Computer scope";
 
   return (
     <div
@@ -91,38 +96,36 @@ export default function SettingsModal({
             value={searchQuery}
             onChange={setSearchQuery}
           />
+          <div className="settings-scope-chip" title={scopeLabel}>
+            <span
+              className={`settings-scope-chip__dot${available ? " is-live" : ""}`}
+              aria-hidden="true"
+            />
+            <span className="settings-scope-chip__label">{scopeLabel}</span>
+            <span className="settings-scope-chip__tag">{available ? "Live" : "Offline"}</span>
+          </div>
           <ScrollArea className="settings-sidebar__scroll">
             <nav className="settings-nav" aria-label="Settings">
-              {filteredNav.map((item) =>
-                item.kind === "section" ? (
-                  <SettingsSection
-                    key={item.id}
-                    icon={item.icon}
-                    label={item.label}
-                    expanded={appearanceOpen || searchQuery.trim().length > 0}
-                    onToggle={() => setAppearanceOpen((open) => !open)}
-                    subitems={item.subitems}
-                    activeSubitem={appearanceSubitem}
-                    onSelectSubitem={(index) => {
-                      setAppearanceSubitem(index);
-                      onSelectScreen("appearance");
-                    }}
-                  />
-                ) : (
-                  <NavItem
-                    key={item.id}
-                    icon={item.icon}
-                    label={item.label}
-                    active={item.id === screen}
-                    showDisclosure
-                    onClick={() => {
-                      setTabState({ screen: item.id, index: 0 });
-                      onSelectScreen(item.id);
-                    }}
-                  />
-                ),
-              )}
-              {filteredNav.length === 0 ? (
+              {filteredGroups.map((group) => (
+                <div key={group.id} className="settings-nav-group">
+                  <span className="settings-nav-group__label">{group.label}</span>
+                  <div className="settings-nav-group__items">
+                    {group.items.map((item) => (
+                      <NavItem
+                        key={item.id}
+                        icon={item.icon}
+                        label={item.label}
+                        active={item.id === screen}
+                        onClick={() => {
+                          setTabState({ screen: item.id, index: 0 });
+                          onSelectScreen(item.id);
+                        }}
+                      />
+                    ))}
+                  </div>
+                </div>
+              ))}
+              {filteredGroups.length === 0 ? (
                 <p className="s-row__desc settings-empty-search">No matching settings section.</p>
               ) : null}
             </nav>
@@ -131,15 +134,10 @@ export default function SettingsModal({
 
         <div className="settings-content">
           <div className="settings-topbar">
-            <div className="settings-crumbbar">
-              <span className="settings-crumb">Settings</span>
-              <span className="settings-crumb__sep" aria-hidden="true">
-                <TablerIcon name="chevron-right" size={12} />
-              </span>
-              <span className="settings-crumb settings-crumb--current" aria-current="page">
-                {current.crumb}
-              </span>
-            </div>
+            <Breadcrumb
+              className="settings-topbar__crumb"
+              items={["Settings", current.crumb]}
+            />
             <IconButton icon="x" label="Close settings" size={24} iconSize={14} onClick={onClose} />
           </div>
 
@@ -151,26 +149,29 @@ export default function SettingsModal({
                 </h2>
                 <p className="settings-page-desc">{current.description}</p>
               </header>
-              {current.tabs ? (
-                <Tabs
-                  key={screen}
-                  items={current.tabs}
-                  value={activeTab}
-                  onChange={setActiveTab}
-                  ariaLabel={`${current.title} tabs`}
-                />
-              ) : null}
-              <LiveSettingsPanel screen={screen} activeTab={panelTab} />
+              <Tabs
+                key={screen}
+                items={current.tabs}
+                value={activeTab}
+                onChange={setActiveTab}
+                ariaLabel={`${current.title} tabs`}
+              />
+              <LiveSettingsPanel screen={screen} activeTab={activeTab} />
             </div>
           </ScrollArea>
 
           <footer className="settings-foot">
             <span className="settings-foot__note">
-              Each row saves directly to the Hub; there is no draft state.
+              Changes save directly to local Hub · Audited
             </span>
-            <span className="settings-foot__spacer" aria-hidden="true" />
             <div className="settings-foot__actions">
-              <Button tone="secondary" onClick={onClose}>
+              <kbd className="settings-foot__hint">Esc</kbd>
+              <Button
+                tone="secondary"
+                size="sm"
+                className="settings-foot__close"
+                onClick={onClose}
+              >
                 Close
               </Button>
             </div>

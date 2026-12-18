@@ -544,7 +544,7 @@ function HierarchyProfileWorkspace({
               <div>
                 <h3 className="settings-section-label">AGENT NAME SET</h3>
                 <p className="s-row__desc">
-                  Themed identity pools (inspired by Aurer) applied across Group Chat, Canvas badges, and Audit Logs.
+                  Themed identity pools (inspired by Aurer) applied across Chat, Canvas badges, and Audit Logs.
                 </p>
               </div>
               <Button
