@@ -20,16 +20,12 @@ export default function Progress({
         <span className="h-progress__label">{label}</span>
         <span className="h-progress__value">{displayValue}</span>
       </div>
-      <div
-        className="h-progress__track"
-        role="progressbar"
+      <progress
+        className="h-progress__native"
         aria-label={label}
-        aria-valuemin={0}
-        aria-valuemax={100}
-        aria-valuenow={Math.round(clamped)}
-      >
-        <div className="h-progress__bar" style={{ width: `${clamped}%` }} />
-      </div>
+        max={100}
+        value={clamped}
+      />
     </div>
   );
 }

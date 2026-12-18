@@ -11,16 +11,18 @@ export type SelectProps = {
   onChange?: (value: string) => void;
   disabled?: boolean;
   className?: string;
+  size?: "xs" | "sm" | "md";
 };
 
 export default function Select({
-  label = "Tier",
-  options = ["Leader", "Senior", "Junior", "Trainee"],
+  label,
+  options = [],
   value,
   defaultValue,
   onChange,
   disabled = false,
   className = "",
+  size = "md",
 }: SelectProps) {
   const [internal, setInternal] = useState(defaultValue ?? options[0] ?? "");
   const [open, setOpen] = useState(false);
@@ -55,7 +57,7 @@ export default function Select({
   return (
     <div
       ref={rootRef}
-      className={`h-select${disabled ? " h-select--disabled" : ""}${className ? ` ${className}` : ""}`}
+      className={`h-select h-select--${size}${disabled ? " h-select--disabled" : ""}${className ? ` ${className}` : ""}`}
     >
       {label ? (
         <span className="h-select__label" id={labelId}>

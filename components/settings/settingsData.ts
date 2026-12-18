@@ -1,6 +1,7 @@
 import type { TablerIconName } from "@/components/ui/Icon";
 
 export type SettingsScreenId =
+  | "hierarchy"
   | "model"
   | "chat"
   | "appearance"
@@ -42,6 +43,7 @@ export const SETTINGS_APPEARANCE_SUBITEMS = [
 ];
 
 export const SETTINGS_NAV: SettingsNavEntry[] = [
+  { kind: "item", id: "hierarchy", label: "Hierarchy", icon: "sitemap" },
   { kind: "item", id: "model", label: "Model", icon: "box" },
   { kind: "item", id: "chat", label: "Chat", icon: "message-circle" },
   {
@@ -117,6 +119,15 @@ export type SettingsScreen = {
 };
 
 export const SETTINGS_SCREENS: Record<SettingsScreenId, SettingsScreen> = {
+  hierarchy: {
+    id: "hierarchy",
+    title: "Hierarchy",
+    description: "Create, customize, and structure your agent chain of command, roster, and review rules.",
+    crumb: "Hierarchy",
+    tabs: ["Overview & Presets", "Structure", "Agent Roster", "Review & Escalation"],
+    footerNote: "Saved directly to the Hub for the selected workspace or project.",
+    blocks: [],
+  },
   model: {
     id: "model",
     title: "Model",

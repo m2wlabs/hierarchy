@@ -10,6 +10,7 @@ export type NavItemProps = {
   active?: boolean;
   disabled?: boolean;
   showDisclosure?: boolean;
+  hideIcon?: boolean;
   href?: string;
   onClick?: () => void;
   className?: string;
@@ -23,6 +24,7 @@ export default function NavItem({
   active = false,
   disabled = false,
   showDisclosure = false,
+  hideIcon = false,
   href,
   onClick,
   className = "",
@@ -31,9 +33,11 @@ export default function NavItem({
   const classes = `h-nav-item${active ? " is-active" : ""}${className ? ` ${className}` : ""}`;
   const content = (
     <>
-      <span className="h-nav-item__icon">
-        <TablerIcon name={icon} size={14} />
-      </span>
+      {hideIcon ? null : (
+        <span className="h-nav-item__icon">
+          <TablerIcon name={icon} size={14} />
+        </span>
+      )}
       <span className="h-nav-item__label">{label}</span>
       <span className="h-nav-item__spacer" />
       {count !== undefined && count !== "" ? (

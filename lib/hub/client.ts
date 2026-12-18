@@ -100,6 +100,21 @@ async function call<T>(
   }
 }
 
+export type ProjectFileEntryDto = {
+  rel_path: string;
+  name: string;
+  directory: string;
+  size_bytes: number;
+};
+
+export type ProjectFileContentDto = {
+  rel_path: string;
+  size_bytes: number;
+  line_count: number;
+  is_binary: boolean;
+  content: string;
+};
+
 export type SettingsScope = "computer" | "workspace" | "project";
 export type AgentTier = "worker" | "specialist" | "reviewer" | "leader";
 export type EscalationAction =
@@ -170,6 +185,10 @@ export const hub = {
     }),
   projectReveal: (projectId: string) =>
     call<void>("project_reveal", { projectId }),
+  projectFilesList: (projectId: string) =>
+    call<ProjectFileEntryDto[]>("project_files_list", { projectId }),
+  projectFileRead: (projectId: string, relPath: string) =>
+    call<ProjectFileContentDto>("project_file_read", { projectId, relPath }),
 
   // Plans & stages --------------------------------------------------------
   planImport: (projectId: string, draft: unknown) =>

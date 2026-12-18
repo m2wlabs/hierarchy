@@ -32,7 +32,7 @@ export function useAppShell(): AppShellContextValue {
 function AppShellInner({ children }: { children: ReactNode }) {
   const { available } = useHub();
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsScreen, setSettingsScreen] = useState<SettingsScreenId>("model");
+  const [settingsScreen, setSettingsScreen] = useState<SettingsScreenId>("hierarchy");
 
   const openSettings = useCallback((screen?: SettingsScreenId) => {
     if (screen) setSettingsScreen(screen);

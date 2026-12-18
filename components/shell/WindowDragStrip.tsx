@@ -4,7 +4,7 @@ import WindowControls from "./WindowControls";
 
 /**
  * Drag handle + caption buttons for full-bleed pages that have no Titlebar
- * (e.g. /brand). Fixed to the top of the window, 32px tall.
+ * (e.g. /brand). Fixed to the top of the window, 32-pixel tall.
  */
 export default function WindowDragStrip() {
   return (

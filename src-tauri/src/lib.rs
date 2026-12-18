@@ -126,6 +126,8 @@ pub fn run() {
             commands::project::project_list,
             commands::project::project_get,
             commands::project::project_resume,
+            commands::project::project_files_list,
+            commands::project::project_file_read,
             commands::plan::plan_import,
             commands::plan::plan_get,
             commands::plan::plan_lock,

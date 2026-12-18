@@ -16,7 +16,7 @@ function detectWindows(): boolean {
 /**
  * Native Windows 11 caption buttons (minimize / maximize-restore / close) for
  * the undecorated main window. Sized to the standard Windows 11 caption button
- * geometry (46 x 32 CSS px) and rendered with the system Segoe Fluent Icons
+ * geometry (46 x 30 CSS px) and rendered with the system Segoe Fluent Icons
  * glyphs on Windows, with rounded Fluent SVG fallbacks on other platforms.
  * Renders nothing outside the Tauri shell (plain browser dev).
  */

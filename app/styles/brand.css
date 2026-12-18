@@ -21,7 +21,7 @@
   display: flex;
   flex-direction: column;
   width: 100%;
-  max-width: 1440px;
+  max-width: var(--size-1440);
   margin: 0 auto;
   background: var(--bg);
 }
@@ -29,15 +29,15 @@
 .brand-header {
   display: flex;
   flex-direction: column;
-  gap: 32px;
-  padding: 40px 64px;
+  gap: var(--size-32);
+  padding: var(--size-40) var(--size-64);
 }
 
 .brand-nav {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
+  gap: var(--size-16);
   width: 100%;
 }
 
@@ -65,14 +65,14 @@ a.brand-wordmark:hover {
 .brand-hero {
   display: flex;
   flex-direction: column;
-  gap: 24px;
+  gap: var(--size-24);
   width: 100%;
 }
 
 .brand-hero__logo {
   flex: none;
-  width: 84px;
-  height: 96px;
+  width: var(--size-84);
+  height: var(--size-96);
   color: var(--ink);
 }
 
@@ -104,9 +104,9 @@ a.brand-wordmark:hover {
 .brand-section {
   display: flex;
   flex-direction: column;
-  gap: 32px;
+  gap: var(--size-32);
   width: 100%;
-  padding: 64px;
+  padding: var(--size-64);
 }
 
 .brand-section--type {
@@ -116,7 +116,7 @@ a.brand-wordmark:hover {
 .brand-section__head {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--size-8);
   width: 100%;
 }
 
@@ -147,7 +147,7 @@ a.brand-wordmark:hover {
 .brand-swatches {
   display: flex;
   align-items: stretch;
-  gap: 24px;
+  gap: var(--size-24);
   width: 100%;
 }
 
@@ -157,8 +157,8 @@ a.brand-wordmark:hover {
   justify-content: space-between;
   flex: 1 1 0;
   min-width: 0;
-  height: 300px;
-  padding: 32px;
+  height: var(--size-300);
+  padding: var(--size-32);
   border-radius: var(--radius-lg);
 }
 
@@ -188,7 +188,7 @@ a.brand-wordmark:hover {
 .brand-chips {
   display: flex;
   flex-wrap: wrap;
-  gap: 16px;
+  gap: var(--size-16);
   width: 100%;
 }
 
@@ -197,14 +197,76 @@ a.brand-wordmark:hover {
   flex-direction: column;
   justify-content: space-between;
   flex: none;
-  width: 240px;
-  height: 132px;
-  padding: 24px;
+  width: var(--size-240);
+  height: var(--size-132);
+  padding: var(--size-24);
   border-radius: var(--radius-card);
 }
 
 .brand-chip--bordered {
   border: var(--border-thick) solid var(--border);
+}
+
+.brand-chip--paper {
+  background: var(--bg);
+  color: var(--ink);
+}
+
+.brand-chip--paper .brand-chip__hex {
+  color: var(--ink-muted);
+}
+
+.brand-chip--surface {
+  background: var(--surface);
+  color: var(--ink);
+}
+
+.brand-chip--surface .brand-chip__hex {
+  color: var(--ink-muted);
+}
+
+.brand-chip--ink-muted {
+  background: var(--ink-muted);
+  color: var(--surface);
+}
+
+.brand-chip--border {
+  background: var(--border);
+  color: var(--ink);
+}
+
+.brand-chip--accent-deep {
+  background: var(--accent-deep);
+  color: var(--on-accent);
+}
+
+.brand-chip--accent-soft {
+  background: var(--accent-soft);
+  color: var(--ink);
+}
+
+.brand-chip--accent-soft .brand-chip__hex {
+  color: var(--ink-muted);
+}
+
+.brand-chip--success {
+  background: var(--success);
+  color: var(--surface);
+}
+
+.brand-chip--warning {
+  background: var(--warning);
+  color: var(--surface);
+}
+
+.brand-chip--danger {
+  background: var(--danger);
+  color: var(--surface);
+}
+
+.brand-chip--info {
+  background: var(--info);
+  color: var(--surface);
 }
 
 .brand-chip__name {
@@ -224,14 +286,14 @@ a.brand-wordmark:hover {
 .brand-specimen {
   display: flex;
   flex-direction: column;
-  gap: 24px;
+  gap: var(--size-24);
   width: 100%;
 }
 
 .brand-specimen__aa {
   margin: 0;
   font-family: "Work Sans", var(--font-sans);
-  font-size: 200px;
+  font-size: var(--size-200);
   font-weight: 600;
   line-height: 1;
   letter-spacing: -0.01em;
@@ -240,7 +302,7 @@ a.brand-wordmark:hover {
 
 .brand-rule {
   width: 100%;
-  height: 1px;
+  height: var(--size-1);
   background: var(--border);
 }
 
@@ -248,7 +310,7 @@ a.brand-wordmark:hover {
   display: flex;
   align-items: flex-end;
   justify-content: space-between;
-  gap: 24px;
+  gap: var(--size-24);
   width: 100%;
 }
 
@@ -309,7 +371,7 @@ a.brand-wordmark:hover {
 .brand-logo-tiles {
   display: flex;
   align-items: stretch;
-  gap: 24px;
+  gap: var(--size-24);
   width: 100%;
 }
 
@@ -318,11 +380,11 @@ a.brand-wordmark:hover {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 24px;
+  gap: var(--size-24);
   flex: 1 1 0;
   min-width: 0;
-  height: 360px;
-  padding: 48px;
+  height: var(--size-360);
+  padding: var(--size-48);
   border-radius: var(--radius-lg);
 }
 
@@ -340,9 +402,9 @@ a.brand-wordmark:hover {
 .brand-manifesto {
   display: flex;
   flex-direction: column;
-  gap: 24px;
+  gap: var(--size-24);
   width: 100%;
-  padding: 96px 64px;
+  padding: var(--size-96) var(--size-64);
   background: var(--brand-ink);
 }
 
@@ -356,13 +418,13 @@ a.brand-wordmark:hover {
 .brand-manifesto__list {
   display: flex;
   flex-direction: column;
-  gap: 24px;
+  gap: var(--size-24);
 }
 
 .brand-manifesto__line {
   margin: 0;
   font-family: "Work Sans", var(--font-sans);
-  font-size: 56px;
+  font-size: var(--size-56);
   font-weight: 600;
   line-height: var(--lh-tight);
   color: var(--on-brand);
@@ -377,9 +439,9 @@ a.brand-wordmark:hover {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
+  gap: var(--size-16);
   width: 100%;
-  padding: 32px 64px;
+  padding: var(--size-32) var(--size-64);
 }
 
 .brand-footer__text {
@@ -389,37 +451,37 @@ a.brand-wordmark:hover {
   color: var(--ink-muted);
 }
 
-@media (max-width: 1080px) {
+@media (max-width: var(--size-1080)) {
   .brand-header {
-    padding: 32px 32px;
+    padding: var(--size-32) var(--size-32);
   }
 
   .brand-section {
-    padding: 48px 32px;
+    padding: var(--size-48) var(--size-32);
   }
 
   .brand-manifesto {
-    padding: 64px 32px;
+    padding: var(--size-64) var(--size-32);
   }
 
   .brand-footer {
-    padding: 24px 32px;
+    padding: var(--size-24) var(--size-32);
   }
 
   .brand-swatch {
-    height: 240px;
-    padding: 24px;
+    height: var(--size-240);
+    padding: var(--size-24);
   }
 
   .brand-manifesto__line {
-    font-size: 40px;
+    font-size: var(--size-40);
   }
 
   .brand-hero__title {
-    font-size: 48px;
+    font-size: var(--size-48);
   }
 
   .brand-specimen__aa {
-    font-size: 140px;
+    font-size: var(--size-140);
   }
 }

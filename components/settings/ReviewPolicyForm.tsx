@@ -95,7 +95,7 @@ function ReviewPolicyEditor({
   };
 
   return (
-    <section aria-label="Review policy" style={{ display: "grid", gap: 12 }}>
+    <section aria-label="Review policy" className="settings-stack">
       <h3 className="settings-section-label">Review policy · {scope}</h3>
       <Select
         label="Minimum tier"
@@ -138,7 +138,7 @@ function ReviewPolicyEditor({
         value={capabilitiesText}
         onChange={(event) => setCapabilitiesText(event.target.value)}
       />
-      <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+      <div className="settings-inline">
         <Switch
           aria-label="Require human approval"
           checked={draft.require_human_approval}
@@ -159,7 +159,7 @@ function ReviewPolicyEditor({
       {saved ? (
         <Alert tone="success" title="Review policy saved" text="Future review requests use this policy." />
       ) : null}
-      <div style={{ display: "flex", gap: 8 }}>
+      <div className="settings-actions">
         <Button tone="primary" onClick={() => void submit()} disabled={save.pending}>
           {save.pending ? "Saving…" : "Save policy"}
         </Button>

@@ -8,24 +8,35 @@ const LOGO_PATH =
 
 export type LogoProps = SVGProps<SVGSVGElement> & {
   title?: string;
+  gradient?: boolean;
 };
 
-export default function Logo({ title, className, ...rest }: LogoProps) {
+export default function Logo({ title, className, gradient = false, ...rest }: LogoProps) {
+  const fill = gradient ? "url(#hierarchy-logo-gradient)" : "currentColor";
   return (
     <svg
       viewBox={LOGO_VIEWBOX}
       width={84}
       height={96}
       xmlns="http://www.w3.org/2000/svg"
-      fill="currentColor"
+      fill={fill}
       className={className}
       role={title ? "img" : undefined}
       aria-hidden={title ? undefined : true}
       focusable="false"
       {...rest}
     >
+      {gradient ? (
+        <defs>
+          <linearGradient id="hierarchy-logo-gradient" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" className="h-logo-gradient__start" />
+            <stop offset="50%" className="h-logo-gradient__mid" />
+            <stop offset="100%" className="h-logo-gradient__end" />
+          </linearGradient>
+        </defs>
+      ) : null}
       {title ? <title>{title}</title> : null}
-      <path d={LOGO_PATH} fill="currentColor" />
+      <path d={LOGO_PATH} fill={fill} />
     </svg>
   );
 }

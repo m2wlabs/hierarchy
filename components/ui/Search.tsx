@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { TablerIcon } from "./Icon";
+import { TablerIcon, type TablerIconName } from "./Icon";
 
 export type SearchProps = {
   placeholder?: string;
@@ -12,6 +12,9 @@ export type SearchProps = {
   variant?: "default" | "flat";
   className?: string;
   autoFocus?: boolean;
+  icon?: TablerIconName;
+  radius?: "pill" | "sm" | "card";
+  size?: "sm" | "md" | "lg";
 };
 
 export default function Search({
@@ -23,15 +26,18 @@ export default function Search({
   variant = "default",
   className = "",
   autoFocus = false,
+  icon = "search",
+  radius = "card",
+  size = "md",
 }: SearchProps) {
   const [internal, setInternal] = useState(defaultValue);
   const current = value ?? internal;
 
   return (
     <div
-      className={`h-search${variant === "flat" ? " h-search--flat" : ""}${className ? ` ${className}` : ""}`}
+      className={`h-search h-search--${radius} h-search--${size}${variant === "flat" ? " h-search--flat" : ""}${className ? ` ${className}` : ""}`}
     >
-      <TablerIcon name="search" size={16} className="h-search__icon" />
+      <TablerIcon name={icon} size={16} className="h-search__icon" />
       <input
         className="h-search__input"
         type="text"

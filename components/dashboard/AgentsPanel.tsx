@@ -56,8 +56,8 @@ export default function AgentsPanel() {
       : "";
 
   return (
-    <div style={{ display: "grid", gap: 16 }}>
-      <section aria-label="MCP server" style={{ display: "grid", gap: 8 }}>
+    <div className="settings-stack settings-stack--lg">
+      <section aria-label="MCP server" className="settings-section">
         <h2 className="settings-section-label">MCP server</h2>
         {mcpQuery.loading && !mcp ? <LoadingLine /> : null}
         {mcpQuery.error ? <HubErrorAlert error={mcpQuery.error} onRetry={mcpQuery.refresh} /> : null}
@@ -73,11 +73,11 @@ export default function AgentsPanel() {
           />
         ) : null}
         {snippet ? (
-          <pre style={{ fontSize: 12, overflowX: "auto", margin: 0 }}>{snippet}</pre>
+          <pre className="settings-code">{snippet}</pre>
         ) : null}
       </section>
 
-      <section aria-label="Issue agent token" style={{ display: "grid", gap: 10 }}>
+      <section aria-label="Issue agent token" className="settings-section settings-section--tight">
         <h2 className="settings-section-label">Issue agent token</h2>
         <Input label="Agent name" hint="Required" value={name} onChange={(e) => setName(e.target.value)} />
         <Input label="Provider" hint="For example anthropic" value={provider} onChange={(e) => setProvider(e.target.value)} />
@@ -103,8 +103,8 @@ export default function AgentsPanel() {
         {issued ? (
           <Alert tone="warning" title="Copy this token now">
             <span>This plaintext token is shown once and is not stored by the UI.</span>
-            <code style={{ display: "block", wordBreak: "break-all", marginTop: 6 }}>{issued.token}</code>
-            <span style={{ display: "inline-block", marginTop: 8 }}>
+            <code className="settings-token">{issued.token}</code>
+            <span className="settings-token-actions">
               <Button
                 tone="secondary"
                 size="sm"
@@ -125,7 +125,7 @@ export default function AgentsPanel() {
         ) : null}
       </section>
 
-      <section aria-label="Agents" style={{ display: "grid", gap: 8 }}>
+      <section aria-label="Agents" className="settings-section">
         <h2 className="settings-section-label">Agents</h2>
         {agentsQuery.loading && !agentsQuery.data ? <LoadingLine /> : null}
         {agentsQuery.error ? <HubErrorAlert error={agentsQuery.error} onRetry={agentsQuery.refresh} /> : null}
@@ -133,7 +133,7 @@ export default function AgentsPanel() {
         {(agentsQuery.data ?? []).length === 0 && !agentsQuery.loading ? (
           <EmptyState icon="box" title="No agents yet" text="Issue a token to register the first agent." />
         ) : (
-          <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "grid", gap: 6 }}>
+          <ul className="settings-list">
             {(agentsQuery.data ?? []).map((agent) => (
               <li key={agent.id} className="s-row s-row--line">
                 <div className="s-row__copy">

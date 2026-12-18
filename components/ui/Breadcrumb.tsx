@@ -4,14 +4,16 @@ import { TablerIcon } from "./Icon";
 export type BreadcrumbProps = {
   items?: string[];
   className?: string;
+  size?: "sm" | "md";
 };
 
 export default function Breadcrumb({
-  items = ["Workspace", "Payments API", "Dashboard"],
+  items = [],
   className = "",
+  size = "md",
 }: BreadcrumbProps) {
   return (
-    <nav aria-label="Breadcrumb" className={`h-breadcrumb${className ? ` ${className}` : ""}`}>
+    <nav aria-label="Breadcrumb" className={`h-breadcrumb h-breadcrumb--${size}${className ? ` ${className}` : ""}`}>
       {items.map((item, index) => {
         const isCurrent = index === items.length - 1;
         return (

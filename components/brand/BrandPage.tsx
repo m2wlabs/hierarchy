@@ -2,91 +2,7 @@ import Link from "next/link";
 import Logo from "@/components/ui/Logo";
 import WindowDragStrip from "@/components/shell/WindowDragStrip";
 import ScrollArea from "@/components/ui/ScrollArea";
-
-type BrandChip = {
-  name: string;
-  hex: string;
-  background: string;
-  nameColor: string;
-  hexColor: string;
-  bordered?: boolean;
-};
-
-const SUPPORT_CHIPS: BrandChip[] = [
-  {
-    name: "Paper",
-    hex: "#F7F8F1",
-    background: "var(--bg)",
-    nameColor: "var(--ink)",
-    hexColor: "var(--ink-muted)",
-    bordered: true,
-  },
-  {
-    name: "Surface",
-    hex: "#FFFFFF",
-    background: "var(--surface)",
-    nameColor: "var(--ink)",
-    hexColor: "var(--ink-muted)",
-    bordered: true,
-  },
-  {
-    name: "Ink Muted",
-    hex: "#58645F",
-    background: "var(--ink-muted)",
-    nameColor: "var(--surface)",
-    hexColor: "var(--surface)",
-  },
-  {
-    name: "Border",
-    hex: "#E0E3D7",
-    background: "var(--border)",
-    nameColor: "var(--ink)",
-    hexColor: "var(--ink)",
-  },
-  {
-    name: "Accent Deep",
-    hex: "#E8EC6A",
-    background: "var(--accent-deep)",
-    nameColor: "var(--on-accent)",
-    hexColor: "var(--on-accent)",
-  },
-  {
-    name: "Accent Soft",
-    hex: "#FBFCD8",
-    background: "var(--accent-soft)",
-    nameColor: "var(--ink)",
-    hexColor: "var(--ink-muted)",
-    bordered: true,
-  },
-  {
-    name: "Success",
-    hex: "#2F7D5C",
-    background: "var(--success)",
-    nameColor: "var(--surface)",
-    hexColor: "var(--surface)",
-  },
-  {
-    name: "Warning",
-    hex: "#8A5A0F",
-    background: "var(--warning)",
-    nameColor: "var(--surface)",
-    hexColor: "var(--surface)",
-  },
-  {
-    name: "Danger",
-    hex: "#BE4430",
-    background: "var(--danger)",
-    nameColor: "var(--surface)",
-    hexColor: "var(--surface)",
-  },
-  {
-    name: "Info",
-    hex: "#2C6C8A",
-    background: "var(--info)",
-    nameColor: "var(--surface)",
-    hexColor: "var(--surface)",
-  },
-];
+import { BRAND_INK_HEX, BRAND_SUN_HEX, SUPPORT_CHIPS } from "@/lib/brandPalette";
 
 export default function BrandPage() {
   return (
@@ -129,11 +45,11 @@ export default function BrandPage() {
             <div className="brand-swatches">
               <div className="brand-swatch brand-swatch--sun">
                 <span className="brand-swatch__name">Brand Sun</span>
-                <span className="brand-swatch__hex">#FDFFA1</span>
+                <span className="brand-swatch__hex">{BRAND_SUN_HEX}</span>
               </div>
               <div className="brand-swatch brand-swatch--ink">
                 <span className="brand-swatch__name">Brand Ink</span>
-                <span className="brand-swatch__hex">#001010</span>
+                <span className="brand-swatch__hex">{BRAND_INK_HEX}</span>
               </div>
             </div>
 
@@ -141,15 +57,10 @@ export default function BrandPage() {
               {SUPPORT_CHIPS.map((chip) => (
                 <div
                   key={chip.name}
-                  className={`brand-chip${chip.bordered ? " brand-chip--bordered" : ""}`}
-                  style={{ backgroundColor: chip.background }}
+                  className={`brand-chip brand-chip--${chip.tone}${chip.bordered ? " brand-chip--bordered" : ""}`}
                 >
-                  <span className="brand-chip__name" style={{ color: chip.nameColor }}>
-                    {chip.name}
-                  </span>
-                  <span className="brand-chip__hex" style={{ color: chip.hexColor }}>
-                    {chip.hex}
-                  </span>
+                  <span className="brand-chip__name">{chip.name}</span>
+                  <span className="brand-chip__hex">{chip.hex}</span>
                 </div>
               ))}
             </div>
@@ -202,7 +113,7 @@ export default function BrandPage() {
               <div className="brand-spec-row brand-spec-row--center">
                 <span className="brand-spec-row__label">CAPTION · 12</span>
                 <p className="brand-spec-row__sample brand-spec-row__sample--caption">
-                  #FDFFA1 · #001010 · Work Sans
+                  {BRAND_SUN_HEX} · {BRAND_INK_HEX} · Work Sans
                 </p>
               </div>
             </div>
@@ -244,7 +155,7 @@ export default function BrandPage() {
 
           <footer className="brand-footer">
             <span className="brand-footer__text">Hierarchy · Brand Guidelines v1</span>
-            <span className="brand-footer__text">Work Sans · #FDFFA1 · #001010</span>
+            <span className="brand-footer__text">Work Sans · {BRAND_SUN_HEX} · {BRAND_INK_HEX}</span>
           </footer>
         </div>
       </ScrollArea>

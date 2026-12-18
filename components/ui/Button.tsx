@@ -3,7 +3,7 @@
 import type { ButtonHTMLAttributes } from "react";
 
 export type ButtonTone = "primary" | "secondary" | "ghost" | "danger";
-export type ButtonSize = "md" | "sm";
+export type ButtonSize = "md" | "sm" | "compact";
 
 export type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
   tone?: ButtonTone;

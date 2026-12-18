@@ -31,11 +31,31 @@ export default function SettingsModal({
   const current = SETTINGS_SCREENS[screen];
   const [appearanceOpen, setAppearanceOpen] = useState(screen === "appearance");
   const [appearanceSubitem, setAppearanceSubitem] = useState(0);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [tabState, setTabState] = useState<{ screen: SettingsScreenId; index: number }>({
+    screen,
+    index: 0,
+  });
+
+  const activeTab = tabState.screen === screen ? tabState.index : 0;
+  const setActiveTab = (index: number) => setTabState({ screen, index });
+
+  const filteredNav = searchQuery.trim()
+    ? SETTINGS_NAV.filter((item) => {
+        const needle = searchQuery.trim().toLowerCase();
+        const meta = SETTINGS_SCREENS[item.id];
+        if (item.label.toLowerCase().includes(needle)) return true;
+        if (meta.description.toLowerCase().includes(needle)) return true;
+        if (meta.tabs?.some((tab) => tab.toLowerCase().includes(needle))) return true;
+        if (item.kind === "section" && item.subitems.some((sub) => sub.toLowerCase().includes(needle))) return true;
+        return false;
+      })
+    : SETTINGS_NAV;
 
   useEffect(() => {
     const region = bodyRef.current;
     if (region) region.scrollTop = 0;
-  }, [screen]);
+  }, [screen, activeTab]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -63,16 +83,22 @@ export default function SettingsModal({
         onMouseDown={(event) => event.stopPropagation()}
       >
         <aside className="settings-sidebar" aria-label="Settings sections">
-          <Search placeholder="Search settings" shortcut="⌘" variant="flat" />
+          <Search
+            placeholder="Search settings"
+            shortcut="⌘"
+            variant="flat"
+            value={searchQuery}
+            onChange={setSearchQuery}
+          />
           <ScrollArea className="settings-sidebar__scroll">
             <nav className="settings-nav" aria-label="Settings">
-              {SETTINGS_NAV.map((item) =>
+              {filteredNav.map((item) =>
                 item.kind === "section" ? (
                   <SettingsSection
                     key={item.id}
                     icon={item.icon}
                     label={item.label}
-                    expanded={appearanceOpen}
+                    expanded={appearanceOpen || searchQuery.trim().length > 0}
                     onToggle={() => setAppearanceOpen((open) => !open)}
                     subitems={item.subitems}
                     activeSubitem={appearanceSubitem}
@@ -88,10 +114,16 @@ export default function SettingsModal({
                     label={item.label}
                     active={item.id === screen}
                     showDisclosure
-                    onClick={() => onSelectScreen(item.id)}
+                    onClick={() => {
+                      setTabState({ screen: item.id, index: 0 });
+                      onSelectScreen(item.id);
+                    }}
                   />
                 ),
               )}
+              {filteredNav.length === 0 ? (
+                <p className="s-row__desc settings-empty-search">No matching settings section.</p>
+              ) : null}
             </nav>
           </ScrollArea>
         </aside>
@@ -107,7 +139,7 @@ export default function SettingsModal({
                 {current.crumb}
               </span>
             </div>
-            <IconButton icon="x" label="Close settings" size={28} iconSize={16} onClick={onClose} />
+            <IconButton icon="x" label="Close settings" size={24} iconSize={14} onClick={onClose} />
           </div>
 
           <ScrollArea className="settings-body-scroll" regionRef={bodyRef}>
@@ -119,9 +151,15 @@ export default function SettingsModal({
                 <p className="settings-page-desc">{current.description}</p>
               </header>
               {current.tabs ? (
-                <Tabs key={screen} items={current.tabs} ariaLabel={`${current.title} tabs`} />
+                <Tabs
+                  key={screen}
+                  items={current.tabs}
+                  value={activeTab}
+                  onChange={setActiveTab}
+                  ariaLabel={`${current.title} tabs`}
+                />
               ) : null}
-              <LiveSettingsPanel screen={screen} />
+              <LiveSettingsPanel screen={screen} activeTab={activeTab} />
             </div>
           </ScrollArea>
 

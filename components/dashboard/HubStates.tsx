@@ -8,7 +8,7 @@ import { HubError } from "@/lib/hub/client";
 
 export function HubUnavailable() {
   return (
-    <div className="app-screen" style={{ padding: 32 }}>
+    <div className="app-screen hub-state-screen">
       <EmptyState icon="box" title="Open in the Hierarchy desktop app" text="Live Hub data is available only inside the Hierarchy desktop app." />
     </div>
   );
@@ -18,14 +18,13 @@ export function HubBlockingError({ error }: { error: HubError }) {
   const copy = hubErrorCopy(error.code);
   return (
     <div
-      className="app-screen"
+      className="app-screen hub-state-screen"
       role="alertdialog"
       aria-modal="true"
       aria-label="Hierarchy data error"
-      style={{ padding: 32 }}
     >
       <Alert tone="danger" title={copy.title} text={blockingRecoveryText(error.code)} />
-      <p className="h-alert__text" style={{ marginTop: 12 }}>
+      <p className="h-alert__text hub-state-code">
         Error code: <code>{error.code}</code>
       </p>
     </div>
@@ -42,12 +41,12 @@ export function HubErrorAlert({
   const copy = hubErrorCopy(error.code, { retryable: error.retryable });
   if (copy.blocking) return <HubBlockingError error={error} />;
   return (
-    <div style={{ display: "grid", gap: 8 }}>
+    <div className="hub-state-error">
       <Alert tone="danger" title={copy.title}>
-        {copy.text} <span style={{ opacity: 0.75 }}>({error.code})</span>
+        {copy.text} <span className="hub-state-code-opacity">({error.code})</span>
       </Alert>
       {error.findings.length > 0 ? (
-        <ul aria-label="Findings" style={{ margin: 0, paddingLeft: 20, fontSize: 13 }}>
+        <ul aria-label="Findings" className="hub-state-findings">
           {error.findings.map((finding, index) => (
             <li key={index}>{formatFinding(finding)}</li>
           ))}

@@ -46,18 +46,9 @@ export default function TaskRow({
       {onOpen ? (
         <button
           type="button"
-          className="h-task-row__main"
+          className="h-task-row__main h-task-row__main--button"
           onClick={onOpen}
           aria-label={`Open task ${title}`}
-          style={{
-            background: "none",
-            border: 0,
-            color: "inherit",
-            font: "inherit",
-            padding: 0,
-            textAlign: "left",
-            cursor: "pointer",
-          }}
         >
           {main}
         </button>

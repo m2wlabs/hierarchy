@@ -10,9 +10,9 @@ export type IconButtonProps = Omit<ButtonHTMLAttributes<HTMLButtonElement>, "chi
   /** Accessible name, also used as the hover title. */
   label: string;
   tone?: IconButtonTone;
-  size?: number;
+  size?: 22 | 24 | 26 | 28 | 30 | 32 | 35;
   iconSize?: number;
-  radius?: "sm" | "pill";
+  radius?: "sm" | "pill" | "card";
 };
 
 export default function IconButton({
@@ -24,7 +24,6 @@ export default function IconButton({
   radius = "sm",
   type = "button",
   className = "",
-  style,
   ...rest
 }: IconButtonProps) {
   return (
@@ -32,8 +31,7 @@ export default function IconButton({
       type={type}
       aria-label={label}
       title={label}
-      className={`h-icon-btn h-icon-btn--${tone}${radius === "pill" ? " h-icon-btn--pill" : ""}${className ? ` ${className}` : ""}`}
-      style={{ width: size, height: size, ...style }}
+      className={`h-icon-btn h-icon-btn--${tone} h-icon-btn--size-${size}${radius !== "sm" ? ` h-icon-btn--${radius}` : ""}${className ? ` ${className}` : ""}`}
       {...rest}
     >
       <TablerIcon name={icon} size={iconSize} />

@@ -106,8 +106,8 @@ export default function CScrollbar({
     const travel = Math.max(0, trackExtent - extent - THUMB_INSET);
     const offset = bounds > 0 && travel > 0 ? (position / bounds) * travel : 0;
     thumb.style.transform = vertical
-      ? `translate3d(0px, ${offset.toFixed(2)}px, 0px)`
-      : `translate3d(${offset.toFixed(2)}px, 0px, 0px)`;
+      ? `translate3d(0, ${offset.toFixed(2)}px, 0)`
+      : `translate3d(${offset.toFixed(2)}px, 0, 0)`;
 
     if (!silent && lastRef.current !== null && Math.abs(position - lastRef.current) > 0.1) {
       track.classList.add("cscrollbar--scrolling");

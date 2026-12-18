@@ -1,26 +1,15 @@
 "use client";
 
 import Link from "next/link";
-import Button from "@/components/ui/Button";
-import StatusBadge from "@/components/ui/StatusBadge";
+import IconButton from "@/components/ui/IconButton";
 import Logo from "@/components/ui/Logo";
-import { SidebarSimpleGlyph } from "@/components/ui/Icon";
+import PillTab from "@/components/ui/PillTab";
+import { SidebarSimpleGlyph, type TablerIconName } from "@/components/ui/Icon";
 import WindowControls from "./WindowControls";
 
-export type TitlebarStagePhase = {
-  stage: string;
-  phase: string;
-};
-
-export type TitlebarStatus = {
-  id: string;
-  label: string;
-  tone: "claimed" | "in-progress" | "in-review" | "approved" | "blocked" | "pending";
-  actionLabel?: string;
-  onAction?: () => void;
-  disabled?: boolean;
-};
-
+export type RightTabId = "review" | "open-file" | "terminal" | "browser" | "side-question" | "plugins";
+export type RightTab = { id: RightTabId; label: string; icon: TablerIconName };
+export type TitlebarStagePhase = { stage: string; phase: string };
 export type TitlebarProps = {
   leftOpen?: boolean;
   rightOpen?: boolean;
@@ -29,7 +18,12 @@ export type TitlebarProps = {
   leftLabel?: string;
   rightLabel?: string;
   stagePhase?: TitlebarStagePhase | null;
-  statuses?: TitlebarStatus[];
+  tabs?: RightTab[];
+  activeTabId?: RightTabId | null;
+  showLauncher?: boolean;
+  onSelectTab?: (id: RightTabId) => void;
+  onCloseTab?: (id: RightTabId) => void;
+  onShowLauncher?: () => void;
 };
 
 export default function Titlebar({
@@ -38,83 +32,49 @@ export default function Titlebar({
   onToggleLeft,
   onToggleRight,
   leftLabel = "Toggle left sidebar",
-  rightLabel = "Toggle right sidebar",
+  rightLabel = "Toggle right pane",
   stagePhase = null,
-  statuses = [],
+  tabs = [],
+  activeTabId = null,
+  showLauncher = true,
+  onSelectTab,
+  onCloseTab,
+  onShowLauncher,
 }: TitlebarProps) {
+  const paneOpen = rightOpen && (!showLauncher || tabs.length > 0);
+  const launcherOnly = rightOpen && showLauncher && tabs.length === 0;
   return (
-    <header className="titlebar" data-tauri-drag-region>
+    <header
+      className="titlebar"
+      data-tauri-drag-region
+      data-right-open={rightOpen}
+      data-pane-open={paneOpen}
+      data-launcher={launcherOnly}
+    >
       <div className="titlebar__left" data-tauri-drag-region>
-        <Link
-          href="/brand"
-          className="titlebar__brand"
-          aria-label="Hierarchy — brand guidelines"
-          title="Brand guidelines"
-        >
-          <Logo width={25} height={30} className="titlebar__mark" />
+        <Link href="/brand" className="titlebar__brand" aria-label="Hierarchy — brand guidelines" title="Brand guidelines">
+          <Logo width={20} height={23} className="titlebar__mark" />
           <span className="titlebar__app">Hierarchy</span>
         </Link>
-        <button
-          type="button"
-          className="titlebar__toggle"
-          aria-label={leftLabel}
-          title={leftLabel}
-          aria-pressed={leftOpen}
-          onClick={onToggleLeft}
-        >
-          <SidebarSimpleGlyph filled={leftOpen} size={20} />
+        <button type="button" className={`titlebar__toggle${leftOpen ? " is-active" : ""}`} aria-label={leftLabel} title={leftLabel} aria-pressed={leftOpen} onClick={onToggleLeft}>
+          <SidebarSimpleGlyph filled={leftOpen} size={18} />
         </button>
       </div>
-
       {stagePhase ? (
-        <div
-          className="titlebar__stage"
-          data-tauri-drag-region
-          aria-label={`Stage ${stagePhase.stage} ${stagePhase.phase}`}
-        >
+        <div className="titlebar__stage" aria-label={`Stage ${stagePhase.stage} ${stagePhase.phase}`}>
           <span className="titlebar__stage-name">{stagePhase.stage}</span>
           <span className="titlebar__stage-phase">{stagePhase.phase}</span>
         </div>
       ) : null}
-
       <div className="titlebar__right" data-tauri-drag-region>
-        {statuses.map((status) => (
-          <span
-            key={status.id}
-            style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
-          >
-            <StatusBadge status={status.tone}>{status.label}</StatusBadge>
-            {status.actionLabel && status.onAction ? (
-              <Button
-                tone="secondary"
-                size="sm"
-                onClick={status.onAction}
-                disabled={status.disabled}
-              >
-                {status.actionLabel}
-              </Button>
-            ) : null}
-          </span>
-        ))}
-        <button
-          type="button"
-          className="titlebar__toggle"
-          aria-label={leftLabel}
-          title={leftLabel}
-          aria-pressed={leftOpen}
-          onClick={onToggleLeft}
-        >
-          <SidebarSimpleGlyph size={20} />
-        </button>
-        <button
-          type="button"
-          className="titlebar__toggle titlebar__toggle--flipped"
-          aria-label={rightLabel}
-          title={rightLabel}
-          aria-pressed={rightOpen}
-          onClick={onToggleRight}
-        >
-          <SidebarSimpleGlyph size={20} />
+        <div className="titlebar__tabs" role="tablist" aria-label="Right pane tabs">
+          {tabs.map((tab) => (
+            <PillTab key={tab.id} icon={tab.icon} label={tab.label} active={activeTabId === tab.id && !showLauncher} closable onSelect={() => onSelectTab?.(tab.id)} onClose={() => onCloseTab?.(tab.id)} />
+          ))}
+        </div>
+        <IconButton icon="plus" label="Open right pane launcher" size={22} iconSize={14} radius="pill" className={showLauncher && rightOpen ? "is-active" : ""} onClick={onShowLauncher} />
+        <button type="button" className={`titlebar__toggle titlebar__toggle--flipped${rightOpen ? " is-active" : ""}`} aria-label={rightLabel} title={rightLabel} aria-pressed={rightOpen} onClick={onToggleRight}>
+          <SidebarSimpleGlyph filled={rightOpen} size={18} />
         </button>
       </div>
       <WindowControls />
