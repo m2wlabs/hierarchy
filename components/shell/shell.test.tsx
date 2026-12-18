@@ -20,6 +20,7 @@ vi.mock("@/components/shell/AppShell", () => ({
 import LeftSidebar from "@/components/shell/LeftSidebar";
 import Titlebar, { type RightTab, type RightTabId } from "@/components/shell/Titlebar";
 import RightPane from "@/components/right-pane/RightPane";
+import DashboardPage from "@/components/dashboard/DashboardPage";
 import { HubProvider } from "@/lib/hub/react";
 
 const WORKSPACE = {
@@ -89,7 +90,7 @@ describe("LeftSidebar", () => {
       </HubProvider>,
     );
 
-    await waitFor(() => expect(screen.getByText("Demo Project")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getAllByText("Demo Project").length).toBeGreaterThan(0));
 
     const primary = container.querySelectorAll(".sidebar-nav .h-nav-item");
     expect(primary).toHaveLength(4);
@@ -200,5 +201,102 @@ describe("Right pane tab lifecycle", () => {
     fireEvent.click(screen.getByRole("button", { name: "Terminal" }));
     expect(container.querySelector(".right-pane--terminal")).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "Terminal" })).toBeInTheDocument();
+  });
+
+  it("keeps the + launcher button and tabs bounded inside the right titlebar zone", () => {
+    const { container } = render(
+      <HubProvider available>
+        <ShellHarness />
+      </HubProvider>,
+    );
+
+    const rightZone = container.querySelector(".titlebar__right");
+    const tabStrip = rightZone?.querySelector(".titlebar__tab-strip");
+    const plusButton = screen.getByRole("button", { name: "Open right pane launcher" });
+    const expandButton = screen.getByRole("button", { name: "Expand right pane fullscreen" });
+
+    expect(rightZone).toBeInTheDocument();
+    expect(tabStrip?.firstElementChild).toBe(plusButton);
+    expect(rightZone?.querySelector(".titlebar__right-actions")).toContainElement(expandButton);
+
+    fireEvent.click(screen.getByRole("button", { name: "Review" }));
+    const tabList = rightZone?.querySelector(".titlebar__tabs");
+    expect(tabStrip).toContainElement(tabList as HTMLElement);
+    expect(tabList).toContainElement(screen.getByRole("tab", { name: "Review" }));
+    expect(tabStrip?.lastElementChild).toBe(plusButton);
+  });
+});
+
+describe("Dashboard right pane fullscreen and drag resize", () => {
+  it("starts with the right sidebar closed and toggles fullscreen without affecting the left sidebar", async () => {
+    const { container } = render(
+      <HubProvider available>
+        <DashboardPage />
+      </HubProvider>,
+    );
+
+    await waitFor(() => expect(screen.getAllByText("Demo Project").length).toBeGreaterThan(0));
+
+    const appScreen = container.querySelector(".app-screen") as HTMLElement;
+    expect(container.querySelector(".sidebar-slot--right")).toHaveAttribute("data-open", "false");
+    expect(screen.queryByRole("button", { name: "Expand right pane fullscreen" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("separator", { name: "Resize right sidebar" })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Toggle right pane" }));
+    expect(container.querySelector(".sidebar-slot--right")).toHaveAttribute("data-open", "true");
+
+    const expandBtn = screen.getByRole("button", { name: "Expand right pane fullscreen" });
+
+    expect(appScreen).toHaveAttribute("data-right-fullscreen", "false");
+    expect(screen.getByRole("separator", { name: "Resize right sidebar" })).toBeInTheDocument();
+
+    fireEvent.click(expandBtn);
+    expect(appScreen).toHaveAttribute("data-right-fullscreen", "true");
+    expect(container.querySelector(".titlebar")).toHaveAttribute("data-right-fullscreen", "true");
+    expect(container.querySelector(".sidebar-slot--left")).toHaveAttribute("data-open", "true");
+    expect(screen.getByRole("button", { name: "Toggle left sidebar" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: "Restore right pane size" })).toBeInTheDocument();
+    expect(screen.queryByRole("separator", { name: "Resize right sidebar" })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Toggle left sidebar" }));
+    expect(container.querySelector(".sidebar-slot--left")).toHaveAttribute("data-open", "false");
+    expect(appScreen).toHaveAttribute("data-right-fullscreen", "true");
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(appScreen).toHaveAttribute("data-right-fullscreen", "false");
+    expect(screen.getByRole("button", { name: "Expand right pane fullscreen" })).toBeInTheDocument();
+    expect(screen.getByRole("separator", { name: "Resize right sidebar" })).toBeInTheDocument();
+  });
+
+  it("resizes the right sidebar by holding and dragging, keeps current width when opening pages, and resets on double-click", async () => {
+    const { container } = render(
+      <HubProvider available>
+        <DashboardPage />
+      </HubProvider>,
+    );
+
+    await waitFor(() => expect(screen.getAllByText("Demo Project").length).toBeGreaterThan(0));
+
+    fireEvent.click(screen.getByRole("button", { name: "Toggle right pane" }));
+
+    const appScreen = container.querySelector(".app-screen") as HTMLElement;
+    const handle = screen.getByRole("separator", { name: "Resize right sidebar" });
+
+    expect(appScreen.style.getPropertyValue("--right-slot-w")).toBe("261px");
+
+    fireEvent.pointerDown(handle, { button: 0, clientX: 800, pointerId: 1 });
+    expect(appScreen).toHaveAttribute("data-resizing", "true");
+
+    fireEvent.pointerMove(window, { clientX: 680, pointerId: 1 });
+    expect(appScreen.style.getPropertyValue("--right-slot-w")).toBe("381px");
+
+    fireEvent.pointerUp(window, { pointerId: 1 });
+    expect(appScreen).toHaveAttribute("data-resizing", "false");
+
+    fireEvent.click(screen.getByRole("button", { name: "Review" }));
+    expect(appScreen.style.getPropertyValue("--right-slot-w")).toBe("381px");
+
+    fireEvent.doubleClick(handle);
+    expect(appScreen.style.getPropertyValue("--right-slot-w")).toBe("261px");
   });
 });

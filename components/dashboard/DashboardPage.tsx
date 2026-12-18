@@ -1,6 +1,13 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
 import Alert from "@/components/ui/Alert";
 import Button from "@/components/ui/Button";
 import EmptyState from "@/components/ui/EmptyState";
@@ -47,7 +54,18 @@ const SECTION_TO_PAGE: Record<SessionSection, LeftSidebarPage> = {
   Hooks: "hooks",
 };
 
-const POLICY_OPTIONS = ["Leader Review", "Human approval required", "Agent review"];
+const DEFAULT_RIGHT_WIDTH = 261;
+const MIN_RIGHT_WIDTH = 261;
+const LEFT_SIDEBAR_WIDTH = 232;
+const MIN_MAIN_WIDTH = 240;
+
+function getRightMaxWidth(leftSidebarOpen: boolean): number {
+  const viewportWidth = typeof window !== "undefined" ? window.innerWidth : 1280;
+  return Math.max(
+    MIN_RIGHT_WIDTH,
+    viewportWidth - (leftSidebarOpen ? LEFT_SIDEBAR_WIDTH : 0) - MIN_MAIN_WIDTH,
+  );
+}
 
 function toRightTab(id: RightTabId): RightTab {
   return { id, ...TAB_INFO[id] };
@@ -55,7 +73,11 @@ function toRightTab(id: RightTabId): RightTab {
 
 export default function DashboardPage({ initialPage = "new-conversation" }: { initialPage?: LeftSidebarPage }) {
   const [leftOpen, setLeftOpen] = useState(true);
-  const [rightOpen, setRightOpen] = useState(true);
+  const [rightOpen, setRightOpen] = useState(false);
+  const [rightFullscreen, setRightFullscreen] = useState(false);
+  const [rightWidth, setRightWidth] = useState(DEFAULT_RIGHT_WIDTH);
+  const [resizingRight, setResizingRight] = useState(false);
+  const resizeCleanupRef = useRef<(() => void) | null>(null);
   const [showLauncher, setShowLauncher] = useState(true);
   const [tabs, setTabs] = useState<RightTab[]>([]);
   const [activeTabId, setActiveTabId] = useState<RightTabId | null>(null);
@@ -63,9 +85,8 @@ export default function DashboardPage({ initialPage = "new-conversation" }: { in
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [prompt, setPrompt] = useState("");
-  const [modelChoice, setModelChoice] = useState("");
-  const [policyChoice, setPolicyChoice] = useState("");
   const [branchChoice, setBranchChoice] = useState("");
+  const [selectedModelLabel, setSelectedModelLabel] = useState("");
   const [sendingPrompt, setSendingPrompt] = useState(false);
   const [conversationError, setConversationError] = useState<HubError | null>(null);
   const ctx = useHub();
@@ -88,7 +109,11 @@ export default function DashboardPage({ initialPage = "new-conversation" }: { in
       : [],
   );
   const newConversationModelLabels = newConversationModels.map((model) => model.label);
-  const reviewPolicyQuery = useHubQuery(`reviewPolicy:project:${project?.id ?? "none"}`, () => hub.reviewPolicyGet("project", project?.id ?? ""), { enabled: available && project !== null });
+  const effectiveModelLabel = newConversationModelLabels.includes(selectedModelLabel)
+    ? selectedModelLabel
+    : (newConversationModelLabels[0] ?? "No model connected");
+  const selectedNewConversationModel =
+    newConversationModels.find((model) => model.label === effectiveModelLabel) ?? null;
   const [workspaceName, setWorkspaceName] = useState("");
   const [workspaceError, setWorkspaceError] = useState<string | null>(null);
   const createWorkspace = useHubMutation((name: string) => hub.workspaceCreate(name));
@@ -107,6 +132,29 @@ export default function DashboardPage({ initialPage = "new-conversation" }: { in
     // eslint-disable-next-line react-hooks/set-state-in-effect
     if (task) setSelectedTaskId(task);
   }, []);
+
+  useEffect(() => () => resizeCleanupRef.current?.(), []);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const clampOnViewportResize = () => {
+      const maxWidth = getRightMaxWidth(leftOpen);
+      setRightWidth((width) => Math.min(width, maxWidth));
+    };
+    window.addEventListener("resize", clampOnViewportResize);
+    return () => window.removeEventListener("resize", clampOnViewportResize);
+  }, [leftOpen]);
+
+  useEffect(() => {
+    if (!rightFullscreen || typeof window === "undefined") return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      if (document.querySelector('[role="dialog"]')) return;
+      setRightFullscreen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [rightFullscreen]);
 
   const selectTask = (id: string | null) => {
     setSelectedTaskId(id);
@@ -213,32 +261,118 @@ export default function DashboardPage({ initialPage = "new-conversation" }: { in
       : null;
   const branchOptions = project ? Array.from(new Set([project.integration_branch, project.base_branch].filter((value): value is string => Boolean(value)))) : [];
   const currentBranch = project?.integration_branch ?? project?.base_branch ?? "No branch";
-  const modelOptions = newConversationModelLabels;
-  const policyLabel = reviewPolicyQuery.data ? (reviewPolicyQuery.data.require_human_approval ? "Human approval required" : "Agent review") : "No policy loaded";
-  const modelValue = modelChoice || modelOptions[0] || "No model connected";
-  const selectedNewConversationModel =
-    newConversationModels.find((model) => model.label === modelValue) ?? null;
-  const policyValue = policyChoice || policyLabel;
   const branchValue = branchChoice || currentBranch;
   const paneOpen = rightOpen && (!showLauncher || tabs.length > 0);
   const launcherOnly = rightOpen && showLauncher && tabs.length === 0;
+  const effectiveRightFullscreen = rightOpen && rightFullscreen;
+  const rightSlotWidth = rightWidth;
+  const screenStyle = { "--right-slot-w": `${rightSlotWidth}px` } as CSSProperties;
+
+  const startResizeRight = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0 || !rightOpen || effectiveRightFullscreen) return;
+    event.preventDefault();
+    const handle = event.currentTarget;
+    const pointerId = event.pointerId;
+    try {
+      handle.setPointerCapture?.(pointerId);
+    } catch {
+      // Synthetic pointer events in tests may not bind an active pointer.
+    }
+    const startX = event.clientX;
+    const startWidth = rightSlotWidth;
+    setResizingRight(true);
+
+    const onMove = (moveEvent: PointerEvent) => {
+      const maxWidth = getRightMaxWidth(leftOpen);
+      const nextWidth = Math.min(
+        maxWidth,
+        Math.max(MIN_RIGHT_WIDTH, Math.round(startWidth + (startX - moveEvent.clientX))),
+      );
+      setRightWidth(nextWidth);
+    };
+
+    const finish = () => {
+      setResizingRight(false);
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", finish);
+      window.removeEventListener("pointercancel", finish);
+      try {
+        if (handle.hasPointerCapture?.(pointerId)) handle.releasePointerCapture(pointerId);
+      } catch {
+        // Ignore release errors if the handle unmounted during drag.
+      }
+      resizeCleanupRef.current = null;
+    };
+
+    resizeCleanupRef.current?.();
+    resizeCleanupRef.current = finish;
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", finish);
+    window.addEventListener("pointercancel", finish);
+  };
+
+  const resetRightWidth = () => {
+    setRightWidth(DEFAULT_RIGHT_WIDTH);
+  };
+
+  const onResizeKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    const step = event.shiftKey ? 48 : 16;
+    const maxWidth = getRightMaxWidth(leftOpen);
+    let next: number | null = null;
+    if (event.key === "ArrowLeft") next = Math.min(maxWidth, rightSlotWidth + step);
+    else if (event.key === "ArrowRight") next = Math.max(MIN_RIGHT_WIDTH, rightSlotWidth - step);
+    else if (event.key === "Home") next = MIN_RIGHT_WIDTH;
+    else if (event.key === "End") next = maxWidth;
+    else if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      resetRightWidth();
+      return;
+    }
+    if (next !== null) {
+      event.preventDefault();
+      setRightWidth(next);
+    }
+  };
 
   return (
-    <div className="app-screen">
+    <div
+      className="app-screen"
+      style={screenStyle}
+      data-left-open={leftOpen}
+      data-right-fullscreen={effectiveRightFullscreen}
+      data-resizing={resizingRight}
+    >
       <Titlebar
         leftOpen={leftOpen}
         rightOpen={rightOpen}
+        rightFullscreen={effectiveRightFullscreen}
         onToggleLeft={() => setLeftOpen((open) => !open)}
-        onToggleRight={() => setRightOpen((open) => !open)}
+        onToggleRight={() => {
+          setRightOpen((open) => {
+            if (open) setRightFullscreen(false);
+            return !open;
+          });
+        }}
+        onToggleRightFullscreen={() => {
+          setRightOpen(true);
+          setRightFullscreen((fullscreen) => !fullscreen);
+        }}
         leftLabel="Toggle left sidebar"
         rightLabel="Toggle right pane"
         stagePhase={stagePhase}
         tabs={tabs}
         activeTabId={activeTabId}
         showLauncher={showLauncher}
-        onSelectTab={(id) => { setActiveTabId(id); setShowLauncher(false); }}
+        onSelectTab={(id) => {
+          setActiveTabId(id);
+          setShowLauncher(false);
+          setRightOpen(true);
+        }}
         onCloseTab={closeTab}
-        onShowLauncher={() => { setShowLauncher(true); setRightOpen(true); }}
+        onShowLauncher={() => {
+          setShowLauncher(true);
+          setRightOpen(true);
+        }}
       />
       <div className="app-body">
         <div className="sidebar-slot sidebar-slot--left" data-open={leftOpen}>
@@ -317,6 +451,14 @@ export default function DashboardPage({ initialPage = "new-conversation" }: { in
                     onChange={setBranchChoice}
                     className="new-conversation__context-select new-conversation__context-select--branch"
                   />
+                  <Select
+                    size="xs"
+                    options={newConversationModelLabels.length ? newConversationModelLabels : ["No model connected"]}
+                    value={effectiveModelLabel}
+                    onChange={setSelectedModelLabel}
+                    disabled={newConversationModelLabels.length === 0}
+                    className="new-conversation__context-select new-conversation__context-select--model"
+                  />
                   <span className="new-conversation__context-spacer" />
                 </div>
                 {conversationError ? <HubErrorAlert error={conversationError} /> : null}
@@ -335,35 +477,18 @@ export default function DashboardPage({ initialPage = "new-conversation" }: { in
                     />
                   </div>
                   <div className="new-conversation__composer-actions">
-                    <div className="new-conversation__composer-group">
-                      <IconButton icon="plus" label="Add attachment" size={28} iconSize={15} className="new-conversation__plus" />
-                      <Select
-                        options={modelOptions.length ? modelOptions : ["No model connected"]}
-                        disabled={modelOptions.length === 0}
-                        value={modelValue}
-                        onChange={setModelChoice}
-                        className="new-conversation__model-select"
-                      />
-                    </div>
-                    <div className="new-conversation__composer-group">
-                      <Select
-                        options={POLICY_OPTIONS}
-                        value={policyValue}
-                        onChange={setPolicyChoice}
-                        className="new-conversation__review-select"
-                      />
-                      <IconButton
-                        icon="arrow-up"
-                        label="Send prompt"
-                        size={30}
-                        iconSize={15}
-                        tone="solid"
-                        radius="pill"
-                        className="new-conversation__send"
-                        disabled={!prompt.trim() || sendingPrompt}
-                        onClick={() => void sendNewConversation()}
-                      />
-                    </div>
+                    <IconButton icon="plus" label="Add attachment" size={28} iconSize={15} className="new-conversation__plus" />
+                    <IconButton
+                      icon="arrow-up"
+                      label="Send prompt"
+                      size={30}
+                      iconSize={15}
+                      tone="solid"
+                      radius="pill"
+                      className="new-conversation__send"
+                      disabled={!prompt.trim() || sendingPrompt}
+                      onClick={() => void sendNewConversation()}
+                    />
                   </div>
                 </div>
               </div>
@@ -400,6 +525,22 @@ export default function DashboardPage({ initialPage = "new-conversation" }: { in
           ) : null}
         </main>
         <div className="sidebar-slot sidebar-slot--right" data-open={rightOpen} data-pane-open={paneOpen} data-launcher={launcherOnly}>
+          {rightOpen && !effectiveRightFullscreen ? (
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Resize right sidebar"
+              aria-valuemin={MIN_RIGHT_WIDTH}
+              aria-valuenow={Math.round(rightSlotWidth)}
+              tabIndex={0}
+              className="right-resize-handle"
+              data-active={resizingRight}
+              title="Drag to resize (double-click to reset)"
+              onPointerDown={startResizeRight}
+              onDoubleClick={resetRightWidth}
+              onKeyDown={onResizeKeyDown}
+            />
+          ) : null}
           <RightPane
             activeTabId={activeTabId}
             showLauncher={showLauncher}
