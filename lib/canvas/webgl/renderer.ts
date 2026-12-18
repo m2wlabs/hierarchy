@@ -5,11 +5,7 @@ import {
   type WirePrimitive,
 } from "../orthogonalRouter";
 import { isEdgeVisibleAtZoom, isNodeVisibleAtZoom, overlayVisibility, zoomLevelFor } from "../lod";
-import {
-  IconTextureCache,
-  TextTextureCache,
-  rasterizeText,
-} from "../textTexture";
+import { IconTextureCache } from "../textTexture";
 import {
   DARK_BLUEPRINT_THEME,
   LANE_LABELS,
@@ -196,8 +192,8 @@ export class CanvasRenderer {
   private wires: WireProgram | null = null;
   private atlasProgram: AtlasProgram | null = null;
   private packer: TextPacker | null = null;
-  private lastAtlasSource = "";
-  private textCache = new TextTextureCache();
+  private atlasSprites = new Map<string, { x: number; y: number; w: number; h: number }>();
+  private atlasDirty = false;
   private defaultIconCache = new IconTextureCache();
   private lost = false;
   private disposed = false;
@@ -251,8 +247,8 @@ export class CanvasRenderer {
     this.wires = new WireProgram(gl);
     this.atlasProgram = new AtlasProgram(gl);
     this.packer = makePacker();
-    this.lastAtlasSource = "";
-    this.textCache = new TextTextureCache();
+    this.atlasSprites.clear();
+    this.atlasDirty = false;
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     gl.disable(gl.DEPTH_TEST);
@@ -278,10 +274,76 @@ export class CanvasRenderer {
   ): void {
     const u0 = sprite.x / packer.width;
     const u1 = (sprite.x + sprite.w) / packer.width;
-    // WebGL texture V=0 is the bottom; canvas Y=0 is the top.
-    const v0 = 1 - sprite.y / packer.height;
-    const v1 = 1 - (sprite.y + sprite.h) / packer.height;
+    // UNPACK_FLIP_Y_WEBGL is false, so canvas y=0 maps directly to texture v=0.
+    const v0 = sprite.y / packer.height;
+    const v1 = (sprite.y + sprite.h) / packer.height;
     out.push(...world, u0, v0, u1, v1, ...tint, 0, 0, 0, palette ? 1 : 0);
+  }
+
+  private resetAtlas(packer: TextPacker): void {
+    packer.x = 2;
+    packer.y = 2;
+    packer.rowHeight = 0;
+    packer.ctx.clearRect(0, 0, packer.width, packer.height);
+    this.atlasSprites.clear();
+    this.atlasDirty = true;
+  }
+
+  private ensureTextSprite(
+    packer: TextPacker,
+    text: string,
+    size: number,
+    weight: number,
+    maxWidth: number,
+  ): { x: number; y: number; w: number; h: number } | null {
+    const key = `t:${weight}:${size}:${Math.round(maxWidth)}:${text}`;
+    const existing = this.atlasSprites.get(key);
+    if (existing) return existing;
+
+    const font = `${weight} ${size}px "Work Sans", "Segoe UI", system-ui, sans-serif`;
+    packer.ctx.save();
+    packer.ctx.font = font;
+    const measured = Math.min(maxWidth, Math.ceil(packer.ctx.measureText(text).width));
+    const width = Math.max(8, measured + 8);
+    const height = Math.max(12, Math.ceil(size * 1.35) + 4);
+    let sprite = packRect(packer, width, height);
+    if (!sprite) {
+      this.resetAtlas(packer);
+      packer.ctx.font = font;
+      sprite = packRect(packer, width, height);
+    }
+    if (sprite) {
+      packer.ctx.textBaseline = "middle";
+      packer.ctx.fillStyle = "#ffffff";
+      packer.ctx.fillText(text, sprite.x + 4, sprite.y + sprite.h / 2, maxWidth);
+      this.atlasSprites.set(key, sprite);
+      this.atlasDirty = true;
+    }
+    packer.ctx.restore();
+    return sprite;
+  }
+
+  private ensureIconSprite(
+    packer: TextPacker,
+    iconKey: string,
+    source: CanvasImageSource,
+    size: number,
+  ): { x: number; y: number; w: number; h: number } | null {
+    const key = `i:${size}:${iconKey}`;
+    const existing = this.atlasSprites.get(key);
+    if (existing) return existing;
+
+    let sprite = packRect(packer, size, size);
+    if (!sprite) {
+      this.resetAtlas(packer);
+      sprite = packRect(packer, size, size);
+    }
+    if (sprite) {
+      packer.ctx.drawImage(source, sprite.x, sprite.y, size, size);
+      this.atlasSprites.set(key, sprite);
+      this.atlasDirty = true;
+    }
+    return sprite;
   }
 
   render(input: RenderInput): void {
@@ -313,10 +375,6 @@ export class CanvasRenderer {
     const wireData: number[] = [];
     const atlasData: number[] = [];
     const packer = this.packer;
-    packer.x = 2;
-    packer.y = 2;
-    packer.rowHeight = 0;
-    packer.ctx.clearRect(0, 0, packer.width, packer.height);
 
     const addText = (
       text: string,
@@ -325,52 +383,24 @@ export class CanvasRenderer {
       options: { size: number; maxWidth: number; tint: [number, number, number, number]; weight?: number },
     ): void => {
       if (!text.trim()) return;
-      const raster = rasterizeText(text, {
-        fontSize: options.size,
-        fontWeight: options.weight ?? 500,
-        color: "#ffffff",
-        padding: 4,
-        maxWidth: options.maxWidth,
-      });
-      const ctx = raster.canvas.getContext("2d") as
-        | CanvasRenderingContext2D
-        | OffscreenCanvasRenderingContext2D
-        | null;
-      if (ctx) {
-        // Tint the white rasterizer output by re-drawing with source-in.
-        const tinted = document.createElement("canvas");
-        tinted.width = raster.width;
-        tinted.height = raster.height;
-        const tctx = tinted.getContext("2d");
-        if (tctx) {
-          tctx.drawImage(raster.canvas as CanvasImageSource, 0, 0);
-          tctx.globalCompositeOperation = "source-in";
-          tctx.fillStyle = `rgba(255,255,255,1)`;
-          tctx.fillRect(0, 0, raster.width, raster.height);
-          const sprite = packRect(packer, raster.width, raster.height);
-          if (sprite) {
-            packer.ctx.drawImage(tinted, sprite.x, sprite.y);
-            // Draw the text again onto the atlas for crisp glyphs.
-            packer.ctx.save();
-            packer.ctx.font = `${options.weight ?? 500} ${options.size}px "Inter", "Segoe UI", system-ui, sans-serif`;
-            packer.ctx.textBaseline = "middle";
-            packer.ctx.fillStyle = "#ffffff";
-            packer.ctx.fillText(text, sprite.x + 4, sprite.y + sprite.h / 2, options.maxWidth);
-            packer.ctx.restore();
-            const worldH = (options.size / 22) * 15;
-            const worldW = worldH * (sprite.w / Math.max(1, sprite.h));
-            this.atlasQuad(
-              atlasData,
-              packer,
-              sprite,
-              [x, y - worldH / 2, worldW, worldH],
-              options.tint,
-              false,
-            );
-          }
-        }
-      }
-      this.textCache.get(text, { fontSize: options.size, color: "#ffffff" });
+      const sprite = this.ensureTextSprite(
+        packer,
+        text,
+        options.size,
+        options.weight ?? 500,
+        options.maxWidth,
+      );
+      if (!sprite) return;
+      const worldH = (options.size / 22) * 15;
+      const worldW = worldH * (sprite.w / Math.max(1, sprite.h));
+      this.atlasQuad(
+        atlasData,
+        packer,
+        sprite,
+        [x, y - worldH / 2, worldW, worldH],
+        options.tint,
+        false,
+      );
     };
 
     // Lane strips + headers, drawn in the visible world window.
@@ -426,8 +456,8 @@ export class CanvasRenderer {
     const driftNodes = nodesWithDrift(input.violations);
     const driftEdges = edgeIdsWithDrift(input.violations);
     const strokeHairline = Math.max(0.6 / zoom, 0.05);
-    const strokeThick = Math.max(1.4 / zoom, 0.08);
-    const radius = Math.max(8 / Math.max(zoom, 0.6), 2);
+    const strokeThick = Math.max(1.0 / zoom, 0.08);
+    const radius = Math.max(12 / Math.max(zoom, 0.6), 2);
 
     for (const { node, ghost, dimmed } of renderedNodes) {
       const rect = nodeRect(node);
@@ -438,22 +468,10 @@ export class CanvasRenderer {
       const alpha = dimmed ? 0.25 : 1;
       let stroke = statusColor(node.status, theme);
       if (drift) stroke = theme.danger;
-      if (ghost) stroke = withAlpha(theme.ink, 0.55);
+      if (ghost) stroke = withAlpha(theme.textMuted, 0.75);
       if (traced) stroke = theme.ink;
-      let fill = ghost ? withAlpha(theme.background, 0.35) : theme.boxFill;
-      if (traced) fill = [theme.highlight[0], theme.highlight[1], theme.highlight[2], 0.18];
-      if (input.mode === "overlay" && node.graph_kind === "live") {
-        fill = theme.name === "dark" ? [0.07, 0.14, 0.16, 0.96] : [1, 1, 1, 0.98];
-      }
-      if (selected) {
-        pushBox(
-          boxData,
-          [rect.x - 3 / zoom, rect.y - 3 / zoom, rect.w + 6 / zoom, rect.h + 6 / zoom],
-          withAlpha(theme.highlight, 0.35),
-          withAlpha(theme.selection, 0.95),
-          [radius + 2, strokeThick, 0, 0],
-        );
-      }
+      if (selected) stroke = theme.selection;
+      const fill = ghost ? withAlpha(theme.background, 0.85) : theme.boxFill;
       pushBox(
         boxData,
         [rect.x, rect.y, rect.w, rect.h],
@@ -461,8 +479,8 @@ export class CanvasRenderer {
         withAlpha(stroke, alpha),
         [
           radius,
-          selected || hovered ? strokeThick : strokeHairline,
-          ghost ? 7 / zoom : 0,
+          selected || hovered || drift ? strokeThick : strokeHairline,
+          ghost ? 5 / zoom : 0,
           ghost ? 1 : 0,
         ],
       );
@@ -486,9 +504,13 @@ export class CanvasRenderer {
         const cached = cache.peek(node.icon_library!, node.icon_name!);
         if (cached?.ready) {
           const size = 40;
-          const sprite = packRect(packer, size, size);
+          const sprite = this.ensureIconSprite(
+            packer,
+            iconKey,
+            cached.canvas as CanvasImageSource,
+            size,
+          );
           if (sprite) {
-            packer.ctx.drawImage(cached.canvas as CanvasImageSource, sprite.x, sprite.y, size, size);
             const worldSize = Math.min(30, rect.h * 0.28);
             this.atlasQuad(
               atlasData,
@@ -576,8 +598,7 @@ export class CanvasRenderer {
         edge.source_id === input.selectedId ||
         edge.target_id === input.selectedId ||
         edge.source_id === input.hoverId ||
-        edge.target_id === input.hoverId ||
-        edge.source_id === input.selectedId;
+        edge.target_id === input.hoverId;
       const drift = edge.drift_status === "forbidden" || driftEdges.has(edge.id);
       if (
         input.mode !== "overlay" &&
@@ -586,21 +607,21 @@ export class CanvasRenderer {
         continue;
       }
       const ghost = input.mode === "overlay" && edge.graph_kind === "blueprint";
-      let color: [number, number, number, number] = withAlpha(theme.ink, ghost ? 0.45 : 0.72);
-      let width = (highlighted ? 1.6 : 1.15) / zoom;
-      width = Math.min(4, Math.max(width, 0.08));
-      let dash = ghost ? 9 / zoom : 0;
+      let color: [number, number, number, number] = ghost ? withAlpha(theme.textMuted, 0.65) : theme.textMuted;
+      let width = (highlighted ? 1.0 : 0.6) / zoom;
+      width = Math.min(3, Math.max(width, 0.06));
+      let dash = ghost ? 6 / zoom : 0;
       if (drift) {
         color = theme.danger;
-        width = Math.max(width, 1.7 / zoom);
+        width = Math.max(width, 1.0 / zoom);
         dash = 0;
       }
       if (highlighted && !drift) {
-        color = ghost ? withAlpha(theme.ink, 0.55) : theme.ink;
+        color = ghost ? withAlpha(theme.textMuted, 0.8) : theme.selection;
       }
       if (traceActive && !input.trace!.edges.has(edge.id)) {
         color = withAlpha(color, 0.2);
-        width = 1 / zoom;
+        width = 0.6 / zoom;
       }
       let primitives: WirePrimitive[];
       try {
@@ -620,21 +641,8 @@ export class CanvasRenderer {
         const b = routed.points[Math.min(routed.points.length - 1, midIndex)];
         const midX = (a.x + b.x) / 2;
         const midY = (a.y + b.y) / 2 - 12 / zoom;
-        const label = edge.label;
-        const raster = rasterizeText(label, {
-          fontSize: 16,
-          color: "#ffffff",
-          padding: 4,
-          maxWidth: 180,
-        });
-        const sprite = packRect(packer, raster.width, raster.height);
+        const sprite = this.ensureTextSprite(packer, edge.label, 16, 500, 180);
         if (sprite) {
-          packer.ctx.save();
-          packer.ctx.font = '500 16px "Inter", "Segoe UI", system-ui, sans-serif';
-          packer.ctx.textBaseline = "middle";
-          packer.ctx.fillStyle = "#ffffff";
-          packer.ctx.fillText(label, sprite.x + 4, sprite.y + sprite.h / 2, 180);
-          packer.ctx.restore();
           const worldH = 14 / Math.max(zoom, 0.4);
           const worldW = worldH * (sprite.w / Math.max(1, sprite.h));
           this.atlasQuad(
@@ -686,7 +694,10 @@ export class CanvasRenderer {
     this.boxes.draw(boxArray, cameraUniform, viewport);
     this.wires.draw(wireArray, cameraUniform, viewport);
     if (atlasArray.length > 0) {
-      this.atlasProgram.uploadAtlas(packer.canvas);
+      if (this.atlasDirty) {
+        this.atlasProgram.uploadAtlas(packer.canvas);
+        this.atlasDirty = false;
+      }
       this.atlasProgram.draw(atlasArray, cameraUniform, viewport);
     }
     void dpr;
@@ -709,8 +720,9 @@ export class CanvasRenderer {
     this.atlasProgram = null;
     this.gl = null;
     this.packer = null;
+    this.atlasSprites.clear();
+    this.atlasDirty = false;
     this.defaultIconCache.clear();
-    this.textCache.clear();
   }
 }
 

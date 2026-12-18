@@ -962,8 +962,20 @@
   display: flex;
   align-items: center;
   gap: var(--space-sm);
+  flex: none;
   height: var(--bar-height);
   margin-left: 0;
+}
+
+.right-sidebar__scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.right-sidebar__content {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
 }
 
 .right-sidebar__quick-actions {

@@ -1,3 +1,41 @@
+/* Global custom scrollbar styling matching CScrollbar (3px hairline thumb,
+   transparent track, zero native Windows arrow buttons). */
+*::-webkit-scrollbar {
+  width: var(--size-6);
+  height: var(--size-6);
+  background: transparent;
+}
+
+*::-webkit-scrollbar-track,
+*::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+*::-webkit-scrollbar-thumb {
+  background-color: color-mix(in srgb, var(--ink-muted) 40%, transparent);
+  border: var(--size-1) solid transparent;
+  background-clip: content-box;
+  border-radius: 0;
+}
+
+*::-webkit-scrollbar-thumb:hover,
+*::-webkit-scrollbar-thumb:active {
+  background-color: var(--ink-soft);
+}
+
+@supports (-moz-appearance: none) {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in srgb, var(--ink-muted) 40%, transparent) transparent;
+  }
+}
+
 /* Custom scroll area + CScrollbar styles, copied from the Aurer repo
    (aurer/app/globals.css) and mapped onto the Hierarchy palette. */
 .scroll-area {

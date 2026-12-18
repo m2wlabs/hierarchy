@@ -4,7 +4,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import Alert from "@/components/ui/Alert";
 import Button from "@/components/ui/Button";
 import IconButton from "@/components/ui/IconButton";
-import Select from "@/components/ui/Select";
+import StatusBadge from "@/components/ui/StatusBadge";
+import Tabs from "@/components/ui/Tabs";
 import Tag from "@/components/ui/Tag";
 import { TablerIcon, type TablerIconName } from "@/components/ui/Icon";
 import type { GraphEdgeDto } from "@/lib/hub/bindings/GraphEdgeDto";
@@ -12,7 +13,7 @@ import type { GraphNodeDto } from "@/lib/hub/bindings/GraphNodeDto";
 import type { IconDto } from "@/lib/hub/bindings/IconDto";
 import type { PathTraceDto } from "@/lib/hub/bindings/PathTraceDto";
 import { hub, HubError } from "@/lib/hub/client";
-import { useHubQuery } from "@/lib/hub/react";
+import { useHub, useHubQuery } from "@/lib/hub/react";
 import {
   boundsOf,
   centerOn,
@@ -49,8 +50,8 @@ import {
 } from "@/lib/canvas/types";
 import type { LocalTrace } from "@/lib/canvas/pathTracer";
 import { IconTextureCache } from "@/lib/canvas/iconTexture";
-import { CanvasRenderer } from "@/lib/canvas/webgl/renderer";
-import CanvasInspector from "./CanvasInspector";
+import { CanvasRenderer, type RenderInput } from "@/lib/canvas/webgl/renderer";
+import CanvasInspector, { type TraceDirection } from "./CanvasInspector";
 import {
   AIDesignDrawer,
   ChangeOrderDialog,
@@ -59,23 +60,27 @@ import {
 } from "./CanvasPanels";
 
 type CanvasTool = "select" | "pan" | "box" | "connect" | "trace";
-type TraceDirection = "downstream" | "upstream" | "both";
 
 const TOOLS: Array<{ id: CanvasTool; icon: TablerIconName; label: string }> = [
-  { id: "select", icon: "focus-2", label: "Select" },
-  { id: "pan", icon: "scale", label: "Pan" },
-  { id: "box", icon: "plus", label: "Add System Box" },
-  { id: "connect", icon: "link", label: "Connect" },
-  { id: "trace", icon: "activity", label: "Path Trace" },
+  { id: "select", icon: "pointer", label: "Select" },
+  { id: "pan", icon: "hand-grab", label: "Pan" },
+  { id: "box", icon: "box", label: "Add System Box" },
+  { id: "connect", icon: "route-2", label: "Connect" },
+  { id: "trace", icon: "focus-2", label: "Path Trace" },
 ];
 
 const MODES: Array<{ id: CanvasMode; label: string }> = [
-  { id: "blueprint", label: "Architecture Plan" },
+  { id: "blueprint", label: "Plan" },
   { id: "live", label: "Live Map" },
   { id: "overlay", label: "Overlay" },
 ];
 
-const TRACE_DIRECTIONS = ["downstream", "upstream", "both"];
+const LOD_LEVELS: Array<{ level: ZoomLevel; short: string; zoom: number }> = [
+  { level: 0, short: "Z0", zoom: 0.28 },
+  { level: 1, short: "Z1", zoom: 0.58 },
+  { level: 2, short: "Z2", zoom: 1.0 },
+  { level: 3, short: "Z3", zoom: 1.65 },
+];
 
 function toCanvasNode(node: GraphNodeDto, kind: GraphKind): CanvasNode {
   const level = Math.max(0, Math.min(3, Math.trunc(node.zoom_level))) as ZoomLevel;
@@ -142,8 +147,10 @@ type DragState =
       type: "node";
       id: string;
       kind: GraphKind;
-      offsetX: number;
-      offsetY: number;
+      startClientX: number;
+      startClientY: number;
+      startNodeX: number;
+      startNodeY: number;
       moved: boolean;
       locked: boolean;
     }
@@ -158,15 +165,18 @@ type DragState =
       moved: boolean;
     };
 
+type DragOverride = { x: number; y: number; pending: boolean };
+
 export default function CanvasPage({
-  workspaceId,
   projectId,
 }: {
-  workspaceId: string;
+  workspaceId?: string;
   projectId: string;
 }) {
+  const { theme: appTheme } = useHub();
   const [mode, setMode] = useState<CanvasMode>("blueprint");
-  const [themeName, setThemeName] = useState<"light" | "dark">("light");
+  const [themeOverride, setThemeOverride] = useState<"light" | "dark" | null>(null);
+  const themeName = themeOverride ?? appTheme;
   const [tool, setTool] = useState<CanvasTool>("select");
   const [camera, setCamera] = useState<Camera>(() => createCamera(1200, 720));
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -174,7 +184,7 @@ export default function CanvasPage({
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [webglAvailable, setWebglAvailable] = useState(true);
-  const [dragOverrides, setDragOverrides] = useState<Record<string, Point>>({});
+  const [dragOverrides, setDragOverrides] = useState<Record<string, DragOverride>>({});
   const [connectFrom, setConnectFrom] = useState<string | null>(null);
   const [pointerWorld, setPointerWorld] = useState<Point | null>(null);
   const [traceDirection, setTraceDirection] = useState<TraceDirection>("downstream");
@@ -198,6 +208,8 @@ export default function CanvasPage({
   const hostRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const rendererRef = useRef<CanvasRenderer | null>(null);
+  const rafRef = useRef<number>(0);
+  const renderInputRef = useRef<RenderInput | null>(null);
   const iconCacheRef = useRef(new IconTextureCache());
   const dragRef = useRef<DragState | null>(null);
   const fitKeyRef = useRef("");
@@ -242,7 +254,9 @@ export default function CanvasPage({
     if (Object.keys(dragOverrides).length === 0) return combined;
     return combined.map((node) => {
       const override = dragOverrides[node.id];
-      return override ? { ...node, x: override.x, y: override.y } : node;
+      if (!override) return node;
+      if (override.pending && node.x === override.x && node.y === override.y) return node;
+      return { ...node, x: override.x, y: override.y };
     });
   }, [mode, blueprintNodes, liveNodes, dragOverrides]);
 
@@ -322,6 +336,10 @@ export default function CanvasPage({
     rendererRef.current = renderer;
     setWebglAvailable(renderer.available);
     return () => {
+      if (rafRef.current !== 0) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = 0;
+      }
       renderer.dispose();
       rendererRef.current = null;
     };
@@ -416,41 +434,41 @@ export default function CanvasPage({
     if (rename) renameInputRef.current?.select();
   }, [rename]);
 
-  // Render whenever scene, camera, theme or overlays change.
+  // Coalesced RAF render: never cancel a pending frame during fast mouse drags.
   useEffect(() => {
     const renderer = rendererRef.current;
     if (!renderer || !webglAvailable) return;
-    let frame = 0;
-    frame = requestAnimationFrame(() => {
-      const connectSource = connectFrom ? nodesById.get(connectFrom) : null;
-      let connecting: { from: Point; to: Point } | null = null;
-      if (connectSource && pointerWorld) {
-        const rect = nodeRect(connectSource);
-        connecting = {
-          from: { x: rect.x + rect.w / 2, y: rect.y + rect.h / 2 },
-          to: pointerWorld,
-        };
-      }
-      const renameNode = rename ? nodesById.get(rename.id) : null;
-      renderer.render({
-        mode,
-        camera,
-        themeName,
-        nodes: renderNodes,
-        edges: renderEdges,
-        routed: displayRouted,
-        violations,
-        selectedId,
-        hoverId,
-        trace: localTrace,
-        icons,
-        iconCache: iconCacheRef.current,
-        onIconReady: () => setIconTick((tick) => tick + 1),
-        connecting,
-      });
-      void renameNode;
+    const connectSource = connectFrom ? nodesById.get(connectFrom) : null;
+    let connecting: { from: Point; to: Point } | null = null;
+    if (connectSource && pointerWorld) {
+      const rect = nodeRect(connectSource);
+      connecting = {
+        from: { x: rect.x + rect.w / 2, y: rect.y + rect.h / 2 },
+        to: pointerWorld,
+      };
+    }
+    renderInputRef.current = {
+      mode,
+      camera,
+      themeName,
+      nodes: renderNodes,
+      edges: renderEdges,
+      routed: displayRouted,
+      violations,
+      selectedId,
+      hoverId,
+      trace: localTrace,
+      icons,
+      iconCache: iconCacheRef.current,
+      onIconReady: () => setIconTick((tick) => tick + 1),
+      connecting,
+    };
+    if (rafRef.current !== 0) return;
+    rafRef.current = requestAnimationFrame(() => {
+      rafRef.current = 0;
+      const latest = renderInputRef.current;
+      if (latest) rendererRef.current?.render(latest);
     });
-    return () => cancelAnimationFrame(frame);
   }, [
     mode,
     camera,
@@ -467,7 +485,6 @@ export default function CanvasPage({
     connectFrom,
     pointerWorld,
     webglAvailable,
-    rename,
     nodesById,
   ]);
 
@@ -624,12 +641,24 @@ export default function CanvasPage({
   async function deleteNode(node: CanvasNode) {
     const ok = await perform(() => hub.canvasNodeDelete(projectId, node.graph_kind, node.id));
     if (ok) {
+      setDragOverrides((current) => {
+        if (!(node.id in current)) return current;
+        const next = { ...current };
+        delete next[node.id];
+        return next;
+      });
       setSelectedId(null);
       setRename(null);
     }
   }
 
   async function unpinNode(node: CanvasNode) {
+    setDragOverrides((current) => {
+      if (!(node.id in current)) return current;
+      const next = { ...current };
+      delete next[node.id];
+      return next;
+    });
     await perform(() => hub.canvasNodeUnpin(projectId, node.graph_kind, node.id));
   }
 
@@ -704,6 +733,26 @@ export default function CanvasPage({
     try {
       const results = await hub.canvasIconSearch(query, undefined, true);
       setIconResults(results);
+      const toFetch = results
+        .slice(0, 24)
+        .filter((item) => !item.svg_body && !fetchedIconsRef.current.has(`${item.library}:${item.name}`));
+      if (toFetch.length > 0) {
+        for (const item of toFetch) fetchedIconsRef.current.add(`${item.library}:${item.name}`);
+        void Promise.all(
+          toFetch.map(async (item) => {
+            try {
+              const full = await hub.canvasIconFetch(item.library, item.name);
+              setIcons((current) => {
+                const next = new Map(current);
+                next.set(`${full.library}:${full.name}`, full);
+                return next;
+              });
+            } catch {
+              // Keep category fallback icon if SVG fetch fails.
+            }
+          }),
+        );
+      }
     } catch (caught) {
       setPickerError(HubError.from(caught).message);
     } finally {
@@ -806,13 +855,19 @@ export default function CanvasPage({
       setSelectedId(node.id);
       const rect = nodeRect(node);
       const locked = node.graph_kind === "blueprint" && (mode === "overlay" || lockedBlueprintGraph) && planLocked;
-      canvas.setPointerCapture?.(event.pointerId);
+      try {
+        canvas.setPointerCapture?.(event.pointerId);
+      } catch {
+        // Synthetic pointer events in tests may not bind an active pointer.
+      }
       dragRef.current = {
         type: "node",
         id: node.id,
         kind: node.graph_kind,
-        offsetX: world.x - rect.x,
-        offsetY: world.y - rect.y,
+        startClientX: event.clientX,
+        startClientY: event.clientY,
+        startNodeX: rect.x,
+        startNodeY: rect.y,
         moved: false,
         locked,
       };
@@ -851,15 +906,17 @@ export default function CanvasPage({
   }
 
   function onPointerMove(event: React.PointerEvent<HTMLCanvasElement>) {
-    const local = localPoint(event);
-    const world = screenToWorld(camera, local);
-    setPointerWorld(world);
     const drag = dragRef.current;
     if (!drag) {
+      if (tool === "connect" && connectFrom) {
+        setPointerWorld(screenToWorld(camera, localPoint(event)));
+        return;
+      }
       if (tool === "select" || tool === "trace") {
-        const node = hitNodeAt(world);
-        setHoverId(node?.id ?? null);
-      } else {
+        const node = hitNodeAt(screenToWorld(camera, localPoint(event)));
+        const nextHover = node?.id ?? null;
+        if (nextHover !== hoverId) setHoverId(nextHover);
+      } else if (hoverId !== null) {
         setHoverId(null);
       }
       return;
@@ -878,15 +935,21 @@ export default function CanvasPage({
         setError("Blueprint changes need an approved Change Order.");
         return;
       }
+      const dxScreen = event.clientX - drag.startClientX;
+      const dyScreen = event.clientY - drag.startClientY;
+      if (!drag.moved && Math.hypot(dxScreen, dyScreen) < 2) return;
       drag.moved = true;
+      const nextX = drag.startNodeX + dxScreen / camera.zoom;
+      const nextY = drag.startNodeY + dyScreen / camera.zoom;
       setDragOverrides((current) => ({
         ...current,
-        [drag.id]: { x: world.x - drag.offsetX, y: world.y - drag.offsetY },
+        [drag.id]: { x: nextX, y: nextY, pending: false },
       }));
       return;
     }
     if (drag.type === "nudge") {
       drag.moved = true;
+      const world = screenToWorld(camera, localPoint(event));
       const delta = drag.horizontal
         ? world.y - drag.startWorld.y
         : world.x - drag.startWorld.x;
@@ -905,29 +968,34 @@ export default function CanvasPage({
     const drag = dragRef.current;
     dragRef.current = null;
     if (!drag) return;
-    const local = localPoint(event);
-    const world = screenToWorld(camera, local);
     if (drag.type === "pan") {
       if (drag.clearOnClick && !drag.moved) setSelectedId(null);
       return;
     }
     if (drag.type === "node") {
       if (!drag.moved || drag.locked) return;
-      const finalX = Math.round(world.x - drag.offsetX);
-      const finalY = Math.round(world.y - drag.offsetY);
-      setDragOverrides((current) => ({ ...current, [drag.id]: { x: finalX, y: finalY } }));
+      const finalX = Math.round(drag.startNodeX + (event.clientX - drag.startClientX) / camera.zoom);
+      const finalY = Math.round(drag.startNodeY + (event.clientY - drag.startClientY) / camera.zoom);
+      setDragOverrides((current) => ({
+        ...current,
+        [drag.id]: { x: finalX, y: finalY, pending: true },
+      }));
       void perform(async () => {
-        await hub.canvasNodeMoveBatch(
-          projectId,
-          drag.kind,
-          [{ id: drag.id, x: finalX, y: finalY, pinned: true }],
-          true,
-        );
-        setDragOverrides((current) => {
-          const next = { ...current };
-          delete next[drag.id];
-          return next;
-        });
+        try {
+          await hub.canvasNodeMoveBatch(
+            projectId,
+            drag.kind,
+            [{ id: drag.id, x: finalX, y: finalY, pinned: true }],
+            true,
+          );
+        } catch (caught) {
+          setDragOverrides((current) => {
+            const next = { ...current };
+            delete next[drag.id];
+            return next;
+          });
+          throw caught;
+        }
       });
       return;
     }
@@ -961,50 +1029,101 @@ export default function CanvasPage({
     setRename({ id: node.id, value: node.label });
   }
 
+  const openViolationCount = violations.filter((violation) => violation.status === "open").length;
   const renameNodeForRect = rename ? nodesById.get(rename.id) ?? null : null;
   const renameScreen = renameNodeForRect
     ? worldToScreen(camera, nodeRect(renameNodeForRect))
     : null;
+  const zoomToLevel = (targetZoom: number) => {
+    setCamera((current) =>
+      zoomAt(
+        current,
+        { x: current.viewportWidth / 2, y: current.viewportHeight / 2 },
+        targetZoom / Math.max(current.zoom, 0.05),
+      ),
+    );
+  };
+  const openIconPickerFromRail = () => {
+    if (!selectedNode) {
+      setError("Select a node first to choose an architecture icon.");
+      return;
+    }
+    if (!selectedEditable) {
+      setError("Locked blueprint nodes require a Change Order before editing.");
+      return;
+    }
+    setPickerError(null);
+    setPickerOpen((open) => !open);
+  };
+
   return (
     <section className="canvas-page" aria-label="System Canvas">
       <header className="canvas-topbar">
         <div className="canvas-topbar__left">
-          <div className="canvas-modebar" role="group" aria-label="Canvas mode">
-            {MODES.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                className={`canvas-modebar__btn${mode === item.id ? " is-active" : ""}`}
-                aria-pressed={mode === item.id}
-                onClick={() => switchMode(item.id)}
-              >
-                {item.label}
-              </button>
-            ))}
-          </div>
-          <Tag tone="neutral">{zoomLevelLabel(zoom)}</Tag>
-          <span className="canvas-zoomlabel" aria-label="Zoom level">{Math.round(camera.zoom * 100)}%</span>
+          <Tabs
+            size="sm"
+            items={MODES.map((item) => item.label)}
+            value={Math.max(0, MODES.findIndex((item) => item.id === mode))}
+            onChange={(index) => switchMode(MODES[index].id)}
+            ariaLabel="Canvas mode"
+          />
+          {planLocked ? <Tag tone="neutral">Plan locked</Tag> : null}
+          {openViolationCount > 0 ? (
+            <StatusBadge status="blocked">
+              {openViolationCount} Drift Block
+            </StatusBadge>
+          ) : null}
+          {unmappedCount > 0 ? <Tag tone="sun">{unmappedCount} unmapped</Tag> : null}
         </div>
         <div className="canvas-topbar__right">
-          {unmappedCount > 0 ? <Tag tone="sun">{unmappedCount} unmapped</Tag> : null}
-          {planLocked ? <Tag tone="neutral">Plan locked</Tag> : null}
           <IconButton
-            icon="sparkles"
-            label="AI Co-Design"
-            size={30}
-            iconSize={15}
-            className={aiOpen ? "is-active" : ""}
-            onClick={() => setAiOpen((open) => !open)}
+            icon="arrows-maximize"
+            label="Fit"
+            size={22}
+            iconSize={14}
+            onClick={fitNow}
           />
           <IconButton
-            icon="eye"
+            icon="route-2"
+            label="Toggle path trace tool"
+            size={22}
+            iconSize={14}
+            className={tool === "trace" ? "is-active" : ""}
+            aria-pressed={tool === "trace"}
+            onClick={() => {
+              setTool((current) => (current === "trace" ? "select" : "trace"));
+              setConnectFrom(null);
+              setError(null);
+            }}
+          />
+          <IconButton
+            icon={themeName === "light" ? "moon" : "sun"}
             label={themeName === "light" ? "Switch to dark blueprint theme" : "Switch to light theme"}
-            size={30}
-            iconSize={15}
-            onClick={() => setThemeName((name) => (name === "light" ? "dark" : "light"))}
+            size={22}
+            iconSize={14}
+            onClick={() => setThemeOverride(themeName === "light" ? "dark" : "light")}
           />
-          <Button size="sm" tone="secondary" onClick={fitNow}>
-            <TablerIcon name="focus-2" size={14} /> Fit
+          <Button
+            size="compact"
+            tone="secondary"
+            className={`canvas-pill-btn${aiOpen ? " is-active" : ""}`}
+            aria-label="AI Co-Design"
+            aria-pressed={aiOpen}
+            onClick={() => setAiOpen((open) => !open)}
+          >
+            Co-Design
+          </Button>
+          <Button
+            size="compact"
+            tone="primary"
+            className="canvas-pill-btn"
+            onClick={() => {
+              setTool("box");
+              setConnectFrom(null);
+              setError(null);
+            }}
+          >
+            + Box
           </Button>
         </div>
       </header>
@@ -1016,12 +1135,12 @@ export default function CanvasPage({
             title={queryError ? "Hub data unavailable" : "Canvas action blocked"}
             text={(error ?? queryError?.message) ?? "Unknown canvas error"}
           />
-          <IconButton icon="x" label="Dismiss canvas error" size={24} iconSize={13} onClick={() => setError(null)} />
+          <IconButton icon="x" label="Dismiss canvas error" size={22} iconSize={13} onClick={() => setError(null)} />
         </div>
       ) : null}
 
       <div className="canvas-body">
-        <div className="canvas-stage" ref={hostRef}>
+        <div className="canvas-stage" ref={hostRef} data-canvas-theme={themeName}>
           <canvas
             ref={canvasRef}
             className={`canvas-gl canvas-gl--${tool}`}
@@ -1061,103 +1180,88 @@ export default function CanvasPage({
                   setError(null);
                 }}
               >
-                <TablerIcon name={item.icon} size={17} />
-                <span>{item.label}</span>
+                <TablerIcon name={item.icon} size={14} />
               </button>
             ))}
-            <div className="canvas-toolstrip__divider" />
             <button
               type="button"
-              className="canvas-toolstrip__btn"
-              aria-label="Zoom in"
-              onClick={() =>
-                setCamera((current) =>
-                  zoomAt(current, { x: current.viewportWidth / 2, y: current.viewportHeight / 2 }, 1.2),
-                )
-              }
+              className={`canvas-toolstrip__btn${pickerOpen ? " is-active" : ""}`}
+              aria-label="Icon Picker"
+              aria-pressed={pickerOpen}
+              title="Icon Picker"
+              onClick={openIconPickerFromRail}
             >
-              <span className="canvas-toolstrip__glyph">+</span>
-              <span>Zoom in</span>
-            </button>
-            <button
-              type="button"
-              className="canvas-toolstrip__btn"
-              aria-label="Zoom out"
-              onClick={() =>
-                setCamera((current) =>
-                  zoomAt(current, { x: current.viewportWidth / 2, y: current.viewportHeight / 2 }, 1 / 1.2),
-                )
-              }
-            >
-              <span className="canvas-toolstrip__glyph">−</span>
-              <span>Zoom out</span>
+              <TablerIcon name="sparkles" size={14} />
             </button>
           </div>
 
-          <div className="canvas-hint" role="status">
-            {tool === "box"
-              ? "Click the canvas to place a system box in this lane."
-              : tool === "connect"
-                ? connectFrom
-                  ? "Now click the target node. Esc cancels."
-                  : "Click the source node, then the target node."
-                : tool === "trace"
-                  ? "Click a node to trace its dependency path."
-                  : "Drag boxes to pin · Drag a wire segment to nudge · Double-click a label to rename · Scroll to zoom"}
-          </div>
-
-          {traceReport ? (
-            <div className="canvas-trace" role="region" aria-label="Path trace diagnostics">
-              <header className="canvas-trace__head">
-                <div>
-                  <p className="canvas-inspector__eyebrow">Path trace</p>
-                  <strong>
-                    {nodesById.get(traceReport.start_node_id)?.label ?? "Start node"} ·{" "}
-                    {traceReport.visited_node_ids.length} visited
-                  </strong>
-                </div>
-                <IconButton
-                  icon="x"
-                  label="Clear path trace"
-                  size={24}
-                  iconSize={14}
-                  onClick={() => setTraceReport(null)}
-                />
-              </header>
-              <div className="canvas-trace__dir">
-                <Select
-                  label="Direction"
-                  size="xs"
-                  options={TRACE_DIRECTIONS}
-                  value={traceDirection}
-                  onChange={(value) => setTraceDirection(value as TraceDirection)}
-                />
-              </div>
-              {traceReport.diagnostics.length > 0 ? (
-                <ul className="canvas-trace__list">
-                  {traceReport.diagnostics.map((diagnostic, index) => (
-                    <li key={`${diagnostic.kind}-${index}`} className="canvas-trace__item">
-                      <Tag tone={diagnostic.kind === "cycle" || diagnostic.kind === "unguarded_entrypoint" ? "danger" : "neutral"}>
-                        {diagnostic.kind.replace(/_/g, " ")}
-                      </Tag>
-                      <p>{diagnostic.message}</p>
-                      {diagnostic.node_ids[0] ? (
-                        <Button
-                          size="compact"
-                          tone="ghost"
-                          onClick={() => focusNode(diagnostic.node_ids[0])}
-                        >
-                          Focus node
-                        </Button>
-                      ) : null}
-                    </li>
-                  ))}
-                </ul>
-              ) : (
-                <p className="canvas-trace__ok">No diagnostics on this path.</p>
-              )}
+          <div className="canvas-hud-bottom">
+            <div className="canvas-hud-pill canvas-lod-pill" role="group" aria-label="Zoom levels">
+              {LOD_LEVELS.map((item) => {
+                const active = zoom === item.level;
+                return (
+                  <button
+                    key={item.level}
+                    type="button"
+                    className={`canvas-lod-pill__btn${active ? " is-active" : ""}`}
+                    aria-pressed={active}
+                    onClick={() => zoomToLevel(item.zoom)}
+                  >
+                    {active ? zoomLevelLabel(item.level) : item.short}
+                  </button>
+                );
+              })}
+              <span className="canvas-hud-sep" aria-hidden="true" />
+              <IconButton
+                icon="minus"
+                label="Zoom out"
+                size={22}
+                iconSize={12}
+                radius="pill"
+                onClick={() =>
+                  setCamera((current) =>
+                    zoomAt(current, { x: current.viewportWidth / 2, y: current.viewportHeight / 2 }, 1 / 1.2),
+                  )
+                }
+              />
+              <span className="canvas-zoomlabel" aria-label="Zoom level">{Math.round(camera.zoom * 100)}%</span>
+              <IconButton
+                icon="plus"
+                label="Zoom in"
+                size={22}
+                iconSize={12}
+                radius="pill"
+                onClick={() =>
+                  setCamera((current) =>
+                    zoomAt(current, { x: current.viewportWidth / 2, y: current.viewportHeight / 2 }, 1.2),
+                  )
+                }
+              />
             </div>
-          ) : null}
+
+            <div className="canvas-hud-pill canvas-legend" aria-label="Status legend">
+              <span className="canvas-legend__item">
+                <span className="canvas-legend__dot canvas-legend__dot--approved" aria-hidden="true" />
+                Approved
+              </span>
+              <span className="canvas-legend__item">
+                <span className="canvas-legend__dot canvas-legend__dot--review" aria-hidden="true" />
+                In review
+              </span>
+              <span className="canvas-legend__item">
+                <span className="canvas-legend__dot canvas-legend__dot--claimed" aria-hidden="true" />
+                Claimed
+              </span>
+              <span className="canvas-legend__item">
+                <span className="canvas-legend__dot canvas-legend__dot--drift" aria-hidden="true" />
+                Drift block
+              </span>
+              <span className="canvas-legend__item">
+                <span className="canvas-legend__dot canvas-legend__dot--planned" aria-hidden="true" />
+                Planned
+              </span>
+            </div>
+          </div>
 
           {rename && renameScreen && renameNodeForRect ? (
             <input
@@ -1188,6 +1292,8 @@ export default function CanvasPage({
             open={pickerOpen && selectedEditable}
             busy={pickerBusy}
             results={iconResults}
+            loadedIcons={icons}
+            themeName={themeName}
             error={pickerError}
             onSearch={(query) => void searchIcons(query)}
             onPick={(icon) => void applyIcon(icon)}
@@ -1197,7 +1303,6 @@ export default function CanvasPage({
 
           <AIDesignDrawer
             open={aiOpen}
-            workspaceId={workspaceId}
             projectId={projectId}
             onClose={() => setAiOpen(false)}
           />
@@ -1211,6 +1316,11 @@ export default function CanvasPage({
           edgeCount={renderEdges.length}
           unmappedCount={unmappedCount}
           busy={busy}
+          traceReport={traceReport}
+          traceDirection={traceDirection}
+          nodesById={nodesById}
+          onTraceDirectionChange={setTraceDirection}
+          onClearTrace={() => setTraceReport(null)}
           onSaveLabel={(node, label) => renameNode(node, label)}
           onDelete={(node) => void deleteNode(node)}
           onUnpin={(node) => void unpinNode(node)}

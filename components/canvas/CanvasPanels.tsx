@@ -1,20 +1,48 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import Alert from "@/components/ui/Alert";
 import Button from "@/components/ui/Button";
+import ChatComposer from "@/components/ui/ChatComposer";
+import ChatMessage from "@/components/ui/ChatMessage";
+import EmptyState from "@/components/ui/EmptyState";
 import IconButton from "@/components/ui/IconButton";
 import Input from "@/components/ui/Input";
-import Select from "@/components/ui/Select";
+import Search from "@/components/ui/Search";
 import Tag from "@/components/ui/Tag";
-import { TablerIcon } from "@/components/ui/Icon";
+import { TablerIcon, type TablerIconName } from "@/components/ui/Icon";
+import { resolveSvgMarkup } from "@/lib/canvas/iconTexture";
 import type { IconDto } from "@/lib/hub/bindings/IconDto";
 import { hub, HubError } from "@/lib/hub/client";
-import { useHub, useHubQuery } from "@/lib/hub/react";
+
+function categoryFallbackIcon(icon: IconDto): TablerIconName {
+  const cat = (icon.category ?? "").toLowerCase();
+  const name = icon.name.toLowerCase();
+  if (cat.includes("data") || name.includes("db") || name.includes("sql") || name.includes("redis")) return "database";
+  if (cat.includes("sec") || name.includes("auth") || name.includes("lock") || name.includes("shield")) return "shield-lock";
+  if (cat.includes("messag") || name.includes("queue") || name.includes("kafka") || name.includes("event")) return "webhook";
+  if (cat.includes("cloud") || cat.includes("net") || name.includes("cdn") || name.includes("gateway")) return "world";
+  if (cat.includes("ai") || name.includes("agent") || name.includes("llm") || name.includes("model")) return "brain";
+  if (cat.includes("tech") || cat.includes("logo") || name.includes("code")) return "code";
+  return "box";
+}
+
+function iconPreviewSrc(icon: IconDto, themeName: "light" | "dark"): string | null {
+  if (!icon.svg_body) return null;
+  let markup = resolveSvgMarkup(icon);
+  if (!icon.palette) {
+    const strokeColor = themeName === "dark" ? "#f0f4ed" : "#001010";
+    markup = markup.replace(/currentColor/gi, strokeColor);
+  }
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(markup)}`;
+}
 
 export type IconPickerProps = {
   open: boolean;
   busy: boolean;
   results: IconDto[];
+  loadedIcons?: Map<string, IconDto>;
+  themeName?: "light" | "dark";
   error: string | null;
   onSearch: (query: string) => void;
   onPick: (icon: IconDto) => void;
@@ -26,6 +54,8 @@ export function IconPickerPanel({
   open,
   busy,
   results,
+  loadedIcons,
+  themeName = "light",
   error,
   onSearch,
   onPick,
@@ -45,60 +75,76 @@ export function IconPickerPanel({
   if (!open) return null;
 
   return (
-    <div className="canvas-picker" role="dialog" aria-label="Icon picker">
-      <header className="canvas-picker__head">
+    <div className="canvas-popover canvas-picker" role="dialog" aria-label="Icon picker">
+      <header className="canvas-popover__head">
         <strong>Architecture icons</strong>
-        <IconButton icon="x" label="Close icon picker" size={24} iconSize={14} onClick={onClose} />
+        <IconButton icon="x" label="Close icon picker" size={22} iconSize={13} onClick={onClose} />
       </header>
-      <div className="canvas-picker__search-row">
-        <Input
-          label=""
-          hint=""
-          placeholder="Search icons, e.g. database, shield, queue"
+      <div className="canvas-picker__search">
+        <Search
+          size="sm"
+          radius="sm"
+          shortcut=""
+          placeholder="Search icons (database, shield, queue…)"
           value={query}
-          onChange={(event) => setQuery(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === "Enter") onSearch(query);
+          onChange={(next) => {
+            setQuery(next);
+            onSearch(next);
           }}
         />
-        <Button size="sm" tone="secondary" disabled={busy} onClick={() => onSearch(query)}>
-          <TablerIcon name="search" size={14} /> Search
-        </Button>
       </div>
-      {error ? <p className="canvas-picker__error">{error}</p> : null}
+      {error ? (
+        <div className="canvas-popover__pad">
+          <Alert tone="danger" title="Icon error" text={error} />
+        </div>
+      ) : null}
       <div className="canvas-picker__results">
         {results.length === 0 ? (
-          <p className="canvas-picker__empty">No icons match. Try a shorter query or upload custom SVG.</p>
+          <EmptyState
+            icon="sparkles"
+            title="No icons match"
+            text="Try a shorter query or upload custom SVG below."
+          />
         ) : (
-          results.map((icon) => (
-            <button
-              key={`${icon.library}:${icon.name}`}
-              type="button"
-              className="canvas-picker__item"
-              disabled={busy}
-              title={`${icon.library}:${icon.name}`}
-              onClick={() => onPick(icon)}
-            >
-              <span className="canvas-picker__swatch" aria-hidden="true">
-                {icon.name.slice(0, 1).toUpperCase()}
-              </span>
-              <span className="canvas-picker__name">{icon.name}</span>
-              <span className="canvas-picker__lib">{icon.library}</span>
-            </button>
-          ))
+          <div className="canvas-picker__grid">
+            {results.map((icon) => {
+              const resolved = loadedIcons?.get(`${icon.library}:${icon.name}`) ?? icon;
+              const src = iconPreviewSrc(resolved, themeName);
+              return (
+                <button
+                  key={`${icon.library}:${icon.name}`}
+                  type="button"
+                  className="canvas-picker__item"
+                  disabled={busy}
+                  title={`${icon.library}:${icon.name}`}
+                  onClick={() => onPick(resolved)}
+                >
+                  <span className="canvas-picker__swatch" aria-hidden="true">
+                    {src ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img src={src} alt="" width={16} height={16} className="canvas-picker__svg" />
+                    ) : (
+                      <TablerIcon name={categoryFallbackIcon(resolved)} size={15} />
+                    )}
+                  </span>
+                  <span className="canvas-picker__name">{icon.name}</span>
+                  <span className="canvas-picker__lib">{icon.library}</span>
+                </button>
+              );
+            })}
+          </div>
         )}
       </div>
       <div className="canvas-picker__upload">
-        <p className="canvas-picker__subhead">Upload custom SVG</p>
+        <p className="canvas-inspector__eyebrow">Custom SVG</p>
         <Input
-          label=""
-          hint=""
-          placeholder="Icon name"
+          label="Icon name"
+          placeholder="e.g. billing-core"
           value={uploadName}
           onChange={(event) => setUploadName(event.target.value)}
         />
         <textarea
-          className="canvas-picker__textarea"
+          className="canvas-textarea"
           aria-label="SVG markup"
           placeholder='<svg viewBox="0 0 24 24">...</svg>'
           rows={3}
@@ -106,7 +152,7 @@ export function IconPickerPanel({
           onChange={(event) => setUploadSvg(event.target.value)}
         />
         <Button
-          size="sm"
+          size="compact"
           tone="secondary"
           disabled={busy || !uploadName.trim() || !uploadSvg.trim()}
           onClick={() => onUpload(uploadName.trim(), uploadSvg.trim())}
@@ -149,26 +195,22 @@ export function ChangeOrderDialog({
   return (
     <div className="canvas-dialog__scrim" role="presentation">
       <div className="canvas-dialog" role="dialog" aria-label="Change order">
-        <header className="canvas-dialog__head">
+        <header className="canvas-popover__head">
           <div>
             <p className="canvas-inspector__eyebrow">Change Order</p>
             <h3>{state.mode === "resolve" ? "Resolve drift violation" : `Amend ${state.nodeLabel}`}</h3>
           </div>
-          <IconButton icon="x" label="Close change order" size={26} iconSize={14} onClick={onCancel} />
+          <IconButton icon="x" label="Close change order" size={24} iconSize={14} onClick={onCancel} />
         </header>
         {isPending ? (
           <div className="canvas-dialog__body">
-            <p className="canvas-dialog__note">
-              Change order <code>{state.orderId}</code> is pending human approval. Approving writes an
-              immutable graph snapshot under the current plan version.
-            </p>
+            <Alert
+              tone="info"
+              title={`Pending approval · ${state.orderId}`}
+              text="Approving writes an immutable graph snapshot under the current plan version."
+            />
             <div className="canvas-dialog__actions">
-              <Button
-                size="sm"
-                tone="primary"
-                disabled={busy}
-                onClick={() => onApply(true)}
-              >
+              <Button size="sm" tone="primary" disabled={busy} onClick={() => onApply(true)}>
                 Approve & apply
               </Button>
               <Button size="sm" tone="secondary" disabled={busy} onClick={() => onApply(false)}>
@@ -195,9 +237,10 @@ export function ChangeOrderDialog({
               </p>
             )}
             <label className="canvas-dialog__field" htmlFor="change-order-rationale">
-              Rationale
+              <span>Rationale</span>
               <textarea
                 id="change-order-rationale"
+                className="canvas-textarea"
                 rows={3}
                 value={state.rationale}
                 disabled={busy}
@@ -207,7 +250,7 @@ export function ChangeOrderDialog({
                 }
               />
             </label>
-            {state.error ? <p className="canvas-dialog__error">{state.error}</p> : null}
+            {state.error ? <Alert tone="danger" title="Change order failed" text={state.error} /> : null}
             <div className="canvas-dialog__actions">
               <Button
                 size="sm"
@@ -232,39 +275,21 @@ export function ChangeOrderDialog({
   );
 }
 
-type DesignMessage = { id: string; role: "human" | "assistant"; body: string };
+type DesignMessage = { id: string; role: "human" | "assistant"; body: string; time: string };
+
+function nowLabel(): string {
+  return new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
 
 export function AIDesignDrawer({
   open,
-  workspaceId,
   projectId,
   onClose,
 }: {
   open: boolean;
-  workspaceId: string;
   projectId: string;
   onClose: () => void;
 }) {
-  const { available } = useHub();
-  const providersQuery = useHubQuery(
-    `providers:${workspaceId}`,
-    () => hub.providerList(workspaceId),
-    { enabled: available && Boolean(workspaceId) },
-  );
-  const choices = (providersQuery.data ?? []).flatMap((provider) =>
-    provider.connected && provider.enabled
-      ? provider.models.map((model) => ({
-          label: `${provider.display_name} · ${model.label ?? model.model_id}`,
-          providerId: provider.id,
-          modelId: model.model_id,
-        }))
-      : [],
-  );
-  const labels = choices.map((choice) => choice.label);
-  const [modelLabel, setModelLabel] = useState("");
-  const effectiveLabel = labels.includes(modelLabel) ? modelLabel : (labels[0] ?? "");
-  const choice = choices.find((item) => item.label === effectiveLabel) ?? null;
-  const [prompt, setPrompt] = useState("");
   const [messages, setMessages] = useState<DesignMessage[]>([]);
   const [conversationId, setConversationId] = useState<string | null>(null);
   const conversationRef = useRef<string | null>(null);
@@ -277,17 +302,12 @@ export function AIDesignDrawer({
 
   if (!open) return null;
 
-  const send = async () => {
-    const text = prompt.trim();
+  const send = async (raw: string) => {
+    const text = raw.trim();
     if (!text) return;
-    if (!choice) {
-      setError("Connect an AI provider in Settings to start AI Co-Design.");
-      return;
-    }
     setSending(true);
     setError(null);
-    setPrompt("");
-    setMessages((items) => [...items, { id: `h-${Date.now()}`, role: "human", body: text }]);
+    setMessages((items) => [...items, { id: `h-${Date.now()}`, role: "human", body: text, time: nowLabel() }]);
     try {
       let id = conversationRef.current;
       if (!id) {
@@ -300,15 +320,12 @@ export function AIDesignDrawer({
         conversationRef.current = id;
         setConversationId(id);
       }
-      const result = await hub.chatSend(id, text, {
-        providerId: choice.providerId,
-        modelId: choice.modelId,
-      });
+      const result = await hub.chatSend(id, text, {});
       const reply = result.reply;
       if (reply) {
         setMessages((items) => [
           ...items,
-          { id: reply.id, role: "assistant", body: reply.body },
+          { id: reply.id, role: "assistant", body: reply.body, time: nowLabel() },
         ]);
       }
     } catch (caught) {
@@ -319,61 +336,51 @@ export function AIDesignDrawer({
   };
 
   return (
-    <aside className="canvas-ai" aria-label="AI Co-Design">
-      <header className="canvas-ai__head">
+    <aside className="canvas-popover canvas-ai" aria-label="AI Co-Design">
+      <header className="canvas-popover__head">
         <div>
           <p className="canvas-inspector__eyebrow">AI Co-Design</p>
           <strong>Draft the blueprint together</strong>
         </div>
-        <IconButton icon="x" label="Close AI co-design" size={24} iconSize={14} onClick={onClose} />
+        <IconButton icon="x" label="Close AI co-design" size={22} iconSize={13} onClick={onClose} />
       </header>
-      <p className="canvas-ai__hint">
-        Ask for systems, modules or flows. Connected agents with Canvas MCP tools can write draft
-        boxes and wires; the canvas updates live from graph events.
-      </p>
-      <Select
-        size="sm"
-        options={labels.length > 0 ? labels : ["No model connected"]}
-        value={effectiveLabel || "No model connected"}
-        onChange={setModelLabel}
-        disabled={labels.length === 0}
-      />
-      <div className="canvas-ai__messages">
+      <div className="canvas-ai__body">
+        {error ? <Alert tone="danger" title="Co-design error" text={error} /> : null}
         {messages.length === 0 ? (
-          <p className="canvas-ai__empty">
-            Try: “Split the billing service into invoice and payment modules.”
-          </p>
+          <EmptyState
+            icon="sparkles"
+            title="Co-design your architecture"
+            text="Describe systems, modules, or flows and tag @agent or @model inline. Canvas updates stream live from graph events."
+          />
         ) : (
-          messages.map((message) => (
-            <div key={message.id} className={`canvas-ai__msg canvas-ai__msg--${message.role}`}>
-              <span className="canvas-ai__role">
-                {message.role === "human" ? "You" : "Assistant"}
-              </span>
-              <p>{message.body}</p>
-            </div>
-          ))
+          <div className="canvas-ai__messages">
+            {messages.map((message) =>
+              message.role === "human" ? (
+                <ChatMessage key={message.id} role="human" name="You" time={message.time}>
+                  {message.body}
+                </ChatMessage>
+              ) : (
+                <ChatMessage
+                  key={message.id}
+                  role="agent"
+                  name="Architect"
+                  roleLabel="co-design"
+                  time={message.time}
+                  chat={message.body}
+                  defaultChatOpen
+                />
+              ),
+            )}
+          </div>
         )}
       </div>
-      {error ? <p className="canvas-ai__error">{error}</p> : null}
-      <div className="canvas-ai__composer">
-        <textarea
-          aria-label="Co-design prompt"
-          rows={3}
-          value={prompt}
-          placeholder="Describe an architecture change…"
-          onChange={(event) => setPrompt(event.target.value)}
+      <div className="canvas-ai__footer">
+        <ChatComposer
+          placeholder="Describe a change, @ to tag a model or agent…"
+          disabled={sending}
+          onSend={(text) => void send(text)}
         />
-        <Button
-          size="sm"
-          tone="primary"
-          disabled={sending || !prompt.trim()}
-          onClick={() => void send()}
-        >
-          <TablerIcon name="send" size={14} /> {sending ? "Sending…" : "Send"}
-        </Button>
-      </div>
-      <div className="canvas-ai__tags">
-        <Tag tone="neutral">Draft edits through Canvas MCP</Tag>
+        <Tag tone="neutral">Live via Canvas MCP</Tag>
       </div>
     </aside>
   );

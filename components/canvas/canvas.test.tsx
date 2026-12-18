@@ -185,16 +185,20 @@ describe("System Canvas page", () => {
     await waitFor(() => expect(statValue("Nodes")).toContain("2"));
     expect(statValue("Edges")).toContain("1");
     expect(screen.getByText("WebGL2 is required")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Architecture Plan" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("tab", { name: "Plan" })).toHaveAttribute("aria-selected", "true");
     expect(screen.getByRole("button", { name: "Fit" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "AI Co-Design" })).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "Live Map" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Live Map" }));
     await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("canvas_graph_load", { projectId: "p1", graphKind: "live" }));
-    expect(screen.getByRole("button", { name: "Live Map" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("tab", { name: "Live Map" })).toHaveAttribute("aria-selected", "true");
 
-    fireEvent.click(screen.getByRole("button", { name: "Overlay" }));
-    expect(screen.getByRole("button", { name: "Overlay" })).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(screen.getByRole("tab", { name: "Overlay" }));
+    expect(screen.getByRole("tab", { name: "Overlay" })).toHaveAttribute("aria-selected", "true");
+
+    fireEvent.click(screen.getByRole("button", { name: "AI Co-Design" }));
+    expect(screen.getByRole("complementary", { name: "AI Co-Design" })).toBeInTheDocument();
+    expect(screen.queryByText("No model connected")).not.toBeInTheDocument();
   });
 
   it("adds a system box at the clicked world position through the Hub command", async () => {
@@ -263,7 +267,7 @@ describe("System Canvas page", () => {
     }));
     expect(await screen.findByText("Circular dependency involving Gateway and Orders.")).toBeInTheDocument();
     expect(screen.getByText(/2 visited/)).toBeInTheDocument();
-    expect(screen.getByText("Gateway")).toBeInTheDocument();
+    expect(within(screen.getByRole("region", { name: "Path trace diagnostics" })).getByText("Gateway")).toBeInTheDocument();
   });
 
   it("proposes and approves a Change Order for a locked blueprint violation", async () => {

@@ -47,7 +47,7 @@ float sdRoundedBox(vec2 p, vec2 b, float r) {
 
 void main() {
   float radius = v_params.x;
-  float strokeWidth = max(v_params.y, 0.6);
+  float strokeWidth = max(v_params.y, 0.45);
   float dashPeriod = v_params.z;
   float flags = v_params.w;
   vec2 center = v_size * 0.5;
