@@ -203,7 +203,7 @@ describe("Right pane tab lifecycle", () => {
     expect(screen.getByRole("tab", { name: "Terminal" })).toBeInTheDocument();
   });
 
-  it("keeps the + launcher button and tabs bounded inside the right titlebar zone", () => {
+  it("hides the redundant + button when no tabs are open and keeps tabs + inside the right titlebar zone", () => {
     const { container } = render(
       <HubProvider available>
         <ShellHarness />
@@ -212,18 +212,21 @@ describe("Right pane tab lifecycle", () => {
 
     const rightZone = container.querySelector(".titlebar__right");
     const tabStrip = rightZone?.querySelector(".titlebar__tab-strip");
-    const plusButton = screen.getByRole("button", { name: "Open right pane launcher" });
     const expandButton = screen.getByRole("button", { name: "Expand right pane fullscreen" });
 
     expect(rightZone).toBeInTheDocument();
-    expect(tabStrip?.firstElementChild).toBe(plusButton);
+    expect(screen.queryByRole("button", { name: "Open right pane launcher" })).not.toBeInTheDocument();
     expect(rightZone?.querySelector(".titlebar__right-actions")).toContainElement(expandButton);
 
     fireEvent.click(screen.getByRole("button", { name: "Review" }));
     const tabList = rightZone?.querySelector(".titlebar__tabs");
+    const plusButton = screen.getByRole("button", { name: "Open right pane launcher" });
     expect(tabStrip).toContainElement(tabList as HTMLElement);
     expect(tabList).toContainElement(screen.getByRole("tab", { name: "Review" }));
     expect(tabStrip?.lastElementChild).toBe(plusButton);
+
+    fireEvent.click(screen.getByRole("button", { name: "Close Review" }));
+    expect(screen.queryByRole("button", { name: "Open right pane launcher" })).not.toBeInTheDocument();
   });
 });
 
@@ -236,6 +239,8 @@ describe("Dashboard right pane fullscreen and drag resize", () => {
     );
 
     await waitFor(() => expect(screen.getAllByText("Demo Project").length).toBeGreaterThan(0));
+
+    expect(screen.queryByText("No model connected")).not.toBeInTheDocument();
 
     const appScreen = container.querySelector(".app-screen") as HTMLElement;
     expect(container.querySelector(".sidebar-slot--right")).toHaveAttribute("data-open", "false");

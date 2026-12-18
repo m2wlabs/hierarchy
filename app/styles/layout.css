@@ -35,6 +35,7 @@
 
 /* ---------- Titlebar ---------- */
 .titlebar {
+  --titlebar-chrome-w: calc(var(--control-24) + var(--space-xs) + var(--space-sm));
   position: relative;
   z-index: 6;
   display: flex;
@@ -50,37 +51,58 @@
   -webkit-user-select: none;
 }
 
+.titlebar:has(.window-controls) {
+  --titlebar-chrome-w: calc(var(--control-24) + var(--space-xs) * 2 + var(--window-control-w) * 3);
+}
+
 .titlebar__left {
+  position: relative;
+  z-index: 2;
   display: flex;
   align-items: center;
   gap: var(--space-sm);
-  flex: 1 1 auto;
+  flex: none;
   min-width: 0;
   height: 100%;
   padding: 0 var(--space-sm);
 }
 
 .titlebar__right {
-  display: flex;
-  align-items: center;
-  gap: var(--space-xs);
-  flex: none;
-  height: 100%;
-  min-width: 0;
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 1;
   width: var(--right-slot-w, var(--right-sidebar-w));
-  margin-left: auto;
-  padding-left: var(--space-sm);
+  height: 100%;
+  padding: 0;
   border-left: var(--border-thin) solid var(--border);
+  background: var(--bg);
+  overflow: hidden;
+  opacity: 1;
   transition:
     width var(--sidebar-duration) var(--sidebar-ease),
+    opacity 220ms ease,
     border-left-color var(--sidebar-duration) var(--sidebar-ease);
   will-change: width;
 }
 
+.titlebar__right-inner {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  padding-left: var(--space-sm);
+  padding-right: var(--titlebar-chrome-w);
+}
+
 .titlebar[data-right-open="false"] .titlebar__right {
-  width: auto;
-  padding-left: 0;
+  width: 0;
+  opacity: 0;
   border-left-color: transparent;
+  pointer-events: none;
 }
 
 .titlebar[data-right-fullscreen="true"][data-left-open="true"] .titlebar__right {
@@ -89,6 +111,22 @@
 
 .titlebar[data-right-fullscreen="true"][data-left-open="false"] .titlebar__right {
   width: calc(100% - var(--size-160));
+}
+
+.titlebar__chrome {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  flex: none;
+  height: 100%;
+  margin-left: auto;
+  padding-left: var(--space-xs);
+  background: var(--bg);
+}
+
+.titlebar__chrome:not(:has(.window-controls)) {
+  padding-right: var(--space-sm);
 }
 
 .titlebar__tab-strip {
@@ -140,10 +178,6 @@
   gap: var(--space-xs);
   flex: none;
   height: 100%;
-}
-
-.titlebar__right-actions:last-child {
-  padding-right: var(--space-sm);
 }
 
 /* ---------- Window caption buttons (Windows-style, 46 x 30) ---------- */
@@ -275,6 +309,7 @@
   position: absolute;
   top: 50%;
   left: 50%;
+  z-index: 2;
   display: flex;
   align-items: center;
   gap: var(--size-8);
@@ -895,11 +930,10 @@
 }
 
 @media (max-width: var(--size-640)) {
-  .titlebar { gap: var(--space-xs); }
+  .titlebar { gap: var(--space-xs); --window-control-w: var(--control-35); }
   .titlebar__left { padding-left: var(--space-xs); }
   .titlebar__app { display: none; }
   .titlebar__tabs { max-width: 42vw; }
-  .titlebar__right { gap: var(--space-xs); }
   .sidebar-slot--right { display: none; }
   .window-controls__btn { width: var(--control-35); }
 }
