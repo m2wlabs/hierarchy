@@ -14,6 +14,12 @@ import {
 
 import { HubError, hub as hubApi, type HubErrorShape } from "../client";
 import { subscribe, type HubEvent } from "../events";
+import {
+  APP_THEME_SETTING_KEY,
+  applyTheme,
+  parseTheme,
+  type AppTheme,
+} from "../../theme";
 
 /** True inside the Tauri webview; false in a normal browser tab. */
 export function detectTauri(): boolean {
@@ -94,6 +100,8 @@ export type HubContextValue = {
   activeProjectId: string | null;
   setActiveWorkspaceId: (id: string | null) => void;
   setActiveProjectId: (id: string | null) => void;
+  theme: AppTheme;
+  setTheme: (theme: AppTheme) => Promise<void>;
 };
 
 const HubContext = createContext<HubContextValue | null>(null);
@@ -123,12 +131,15 @@ export function HubProvider({
   const [lastSeqState, setLastSeqState] = useState<number | null>(null);
   const [activeWorkspaceId, setActiveWorkspaceState] = useState<string | null>(null);
   const [activeProjectId, setActiveProjectState] = useState<string | null>(null);
+  const [theme, setThemeState] = useState<AppTheme>("light");
   const [prefsReady, setPrefsReady] = useState(false);
 
   const mountedRef = useRef(true);
   const queriesRef = useRef(queries);
   const inFlightRef = useRef(new Set<string>());
   const lastSeqRef = useRef<number | null>(null);
+  const themeRef = useRef<AppTheme>("light");
+  const themeTouchedRef = useRef(false);
 
   useEffect(() => {
     queriesRef.current = queries;
@@ -141,18 +152,28 @@ export function HubProvider({
     };
   }, []);
 
-  // Active workspace/project persist as computer-scope Hub settings.
+  useEffect(() => {
+    applyTheme(theme);
+  }, [theme]);
+
+  // Active workspace/project and theme persist as computer-scope Hub settings.
   useEffect(() => {
     if (!isAvailable) return;
     let cancelled = false;
     Promise.all([
       hubApi.settingsGet("computer", null, KEY_ACTIVE_WORKSPACE),
       hubApi.settingsGet("computer", null, KEY_ACTIVE_PROJECT),
+      hubApi.settingsGet("computer", null, APP_THEME_SETTING_KEY),
     ])
-      .then(([workspace, project]) => {
+      .then(([workspace, project, savedTheme]) => {
         if (cancelled) return;
         if (typeof workspace === "string") setActiveWorkspaceState(workspace);
         if (typeof project === "string") setActiveProjectState(project);
+        const parsedTheme = parseTheme(savedTheme);
+        if (parsedTheme && !themeTouchedRef.current) {
+          themeRef.current = parsedTheme;
+          setThemeState(parsedTheme);
+        }
       })
       .catch(() => {
         // Missing settings are fine; selection falls back to the first item.
@@ -281,6 +302,25 @@ export function HubProvider({
     [persistSetting],
   );
 
+  const setTheme = useCallback(
+    async (next: AppTheme) => {
+      if (next === themeRef.current) return;
+      const previous = themeRef.current;
+      themeTouchedRef.current = true;
+      themeRef.current = next;
+      setThemeState(next);
+      if (!isAvailable) return;
+      try {
+        await hubApi.settingsSet("computer", null, APP_THEME_SETTING_KEY, next);
+      } catch (error) {
+        themeRef.current = previous;
+        setThemeState(previous);
+        throw error;
+      }
+    },
+    [isAvailable],
+  );
+
   const value = useMemo<HubContextValue>(
     () => ({
       available: isAvailable,
@@ -294,6 +334,8 @@ export function HubProvider({
       activeProjectId,
       setActiveWorkspaceId,
       setActiveProjectId,
+      theme,
+      setTheme,
     }),
     [
       isAvailable,
@@ -307,6 +349,8 @@ export function HubProvider({
       activeProjectId,
       setActiveWorkspaceId,
       setActiveProjectId,
+      theme,
+      setTheme,
     ],
   );
 

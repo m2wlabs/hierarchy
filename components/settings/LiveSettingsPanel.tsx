@@ -8,6 +8,7 @@ import Input from "@/components/ui/Input";
 import Select from "@/components/ui/Select";
 import StatusBadge from "@/components/ui/StatusBadge";
 import Switch from "@/components/ui/Switch";
+import Tabs from "@/components/ui/Tabs";
 import AgentsPanel from "@/components/dashboard/AgentsPanel";
 import { HubErrorAlert, LoadingLine } from "@/components/dashboard/HubStates";
 import HierarchySettingsPanel from "@/components/settings/HierarchySettingsPanel";
@@ -18,6 +19,7 @@ import type { PriceRowDto } from "@/lib/hub/bindings/PriceRowDto";
 import { hub, type EscalationAction, type SettingsScope } from "@/lib/hub/client";
 import { useHub, useHubMutation, useHubQuery } from "@/lib/hub/react";
 import { useHubWorkspace } from "@/lib/hub/react/workspace";
+import { APP_THEME_OPTIONS, type AppTheme } from "@/lib/theme";
 
 type SettingKind = "number" | "json" | "string";
 
@@ -784,6 +786,42 @@ function ActiveSessionsAndEscalationsPanel({ projectId }: { projectId: string | 
   );
 }
 
+function AppearancePanel({ activeTab }: { activeTab: number }) {
+  const { theme, setTheme } = useHub();
+  const saveTheme = useHubMutation((next: AppTheme) => setTheme(next));
+  const themeIndex = theme === "dark" ? 1 : 0;
+
+  return (
+    <div className="settings-stack settings-stack--lg">
+      <section className="settings-section" aria-label="Application theme">
+        {activeTab === 1 ? <h3 className="settings-section-label">APPLICATION THEME</h3> : null}
+        <div className="s-row s-row--line settings-theme-row">
+          <div className="s-row__copy">
+            <span className="s-row__title">Application theme</span>
+            <span className="s-row__desc">
+              Applies to the whole app on this computer. Dark Blueprint is a separate System Canvas
+              setting.
+            </span>
+          </div>
+          <div className="s-row__right">
+            <Tabs
+              size="sm"
+              items={APP_THEME_OPTIONS.map((option) => option.label)}
+              value={themeIndex}
+              onChange={(index) => {
+                const next = APP_THEME_OPTIONS[index]?.value;
+                if (next && next !== theme && !saveTheme.pending) void saveTheme.run(next);
+              }}
+              ariaLabel="Application theme"
+            />
+          </div>
+        </div>
+        {saveTheme.error ? <HubErrorAlert error={saveTheme.error} /> : null}
+      </section>
+    </div>
+  );
+}
+
 export default function LiveSettingsPanel({
   screen,
   activeTab = 0,
@@ -802,6 +840,10 @@ export default function LiveSettingsPanel({
 
   if (screen === "hierarchy") {
     return <HierarchySettingsPanel activeTab={activeTab} />;
+  }
+
+  if (screen === "appearance" && (activeTab === 0 || activeTab === 1)) {
+    return <AppearancePanel activeTab={activeTab} />;
   }
 
   if (screen === "workspace") {

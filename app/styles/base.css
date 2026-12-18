@@ -59,7 +59,7 @@ svg {
 }
 
 :focus-visible {
-  outline: var(--size-2) solid var(--brand-ink);
+  outline: var(--size-2) solid var(--focus-line);
   outline-offset: var(--size-2);
 }
 

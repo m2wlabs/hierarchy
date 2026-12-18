@@ -38,6 +38,7 @@ export default function SettingsModal({
   });
 
   const activeTab = tabState.screen === screen ? tabState.index : 0;
+  const panelTab = screen === "appearance" ? appearanceSubitem : activeTab;
   const setActiveTab = (index: number) => setTabState({ screen, index });
 
   const filteredNav = searchQuery.trim()
@@ -55,7 +56,7 @@ export default function SettingsModal({
   useEffect(() => {
     const region = bodyRef.current;
     if (region) region.scrollTop = 0;
-  }, [screen, activeTab]);
+  }, [screen, panelTab]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -159,7 +160,7 @@ export default function SettingsModal({
                   ariaLabel={`${current.title} tabs`}
                 />
               ) : null}
-              <LiveSettingsPanel screen={screen} activeTab={activeTab} />
+              <LiveSettingsPanel screen={screen} activeTab={panelTab} />
             </div>
           </ScrollArea>
 

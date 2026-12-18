@@ -35,6 +35,12 @@
   --sidebar-chip: #232624;
   --bg-glass-7: #f8f9f512;
 
+  /* Blueprint surfaces (System Canvas) */
+  --blueprint-bg: #0b1212;
+  --blueprint-grid: #1e2c2a;
+  --blueprint-card: #121c1c;
+  --blueprint-muted: #9aa8a2;
+
   /* Component surfaces derived from the Aurer palette */
   --surface-hover: #fcfdf9;
   --surface-2-hover: #e7eadb;
@@ -49,6 +55,30 @@
   --window-hover: #e9ebe4;
   --window-close: #c42b1c;
   --window-close-active: #b22a1a;
+  --chrome: #f8f9f5;
+  --control-border: #b5baa7;
+  --selection: #001010;
+  --action-bg: #001010;
+  --action-fg: #fdffa1;
+  --accent-soft-ink: #001010;
+  --on-status: #ffffff;
+  --on-danger-action: #fdffa1;
+  --mark-fade-start: #11131300;
+  --mark-fade-middle: #1515162c;
+  --mark-fade-end: #151516;
+  --metric-clear: #ffffff00;
+  --metric-center: #f5f8f1;
+  --metric-end: #f5f8f100;
+  --focus-line: #001010;
+  --unchecked-line: #001010;
+  --switch-knob: #ffffff;
+  --radio-dot: #f8f9f5;
+  --logo-tile: #f8f9f5;
+  --canvas-grid: #cbd0c1;
+  --canvas-divider: #d8ddd0;
+  --canvas-trace: #001010;
+  --canvas-danger-label: #ffffff;
+  --canvas-rail-shadow: #00000014;
 
   /* Type */
   --font-sans: var(--font-work-sans), "Work Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
@@ -241,4 +271,61 @@
   /* Sidebar collapse / expand */
   --sidebar-duration: 280ms;
   --sidebar-ease: cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+/* Dark theme values from the Aurer design file (Theme=dark). */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  --bg: #101616;
+  --surface: #192221;
+  --surface-2: #24302d;
+  --ink: #f0f4ed;
+  --ink-muted: #b5c0b9;
+  --ink-soft: #98a8a0;
+  --border: #485650;
+  --accent-soft: #303725;
+  --success: #79d8a2;
+  --warning: #f5bd64;
+  --danger: #ff806a;
+  --info: #88cbe6;
+  --shadow: #0000005c;
+
+  --bg-glass-7: #192221b8;
+
+  --surface-hover: #1f2a28;
+  --surface-2-hover: #2b3a36;
+  --alert-success-bg: #183128;
+  --alert-warning-bg: #352a1d;
+  --alert-danger-bg: #372522;
+  --diff-add-bg: #183128;
+  --diff-del-bg: #372522;
+  --glass-faint: #f0f4ed14;
+  --overlay: #00000080;
+  --kpi-bg: linear-gradient(180deg, #19222100 0%, #192221 50%, #19222100 100%);
+  --window-hover: #24302d;
+  --chrome: #151d1c;
+  --control-border: #64756c;
+  --selection: #303b2d;
+  --action-bg: #fdffa1;
+  --action-fg: #001010;
+  --accent-soft-ink: #f5f9b9;
+  --on-status: #101616;
+  --on-danger-action: #101616;
+  --mark-fade-start: #b7c9b700;
+  --mark-fade-middle: #b7c9b752;
+  --mark-fade-end: #d3dfc9;
+  --metric-clear: #19222100;
+  --metric-center: #192221;
+  --metric-end: #19222100;
+  --focus-line: #fdffa1;
+  --unchecked-line: #64756c;
+  --switch-knob: #98a8a0;
+  --radio-dot: #001010;
+  --logo-tile: #d6ddd3;
+  --canvas-grid: #263431;
+  --canvas-divider: #354640;
+  --canvas-trace: #fdffa1;
+  --canvas-danger-label: #101616;
+  --canvas-rail-shadow: #00000000;
 }

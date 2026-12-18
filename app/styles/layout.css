@@ -138,7 +138,7 @@
   display: inline-flex;
   align-items: center;
   gap: var(--size-8);
-  color: var(--brand-ink);
+  color: var(--ink);
 }
 
 .titlebar__mark {
@@ -152,7 +152,7 @@
   font-size: var(--text-body);
   font-weight: 400;
   line-height: 1;
-  color: var(--brand-ink);
+  color: var(--ink);
   white-space: nowrap;
 }
 
@@ -306,7 +306,7 @@
 
 .sidebar-left .h-nav-item { color: var(--ink-muted); }
 .sidebar-left .h-nav-item:hover { background: var(--surface-2); }
-.sidebar-left .h-nav-item.is-active { background: var(--brand-ink); color: var(--on-brand); }
+.sidebar-left .h-nav-item.is-active { background: var(--selection); color: var(--on-brand); }
 .sidebar-left .h-nav-item__count { background: transparent; color: var(--ink-soft); }
 .projects-empty { margin: 0; padding: 0 var(--space-sm); color: var(--ink-muted); font-size: var(--text-xs); }
 .projects-head__action { width: var(--control-24); height: var(--control-24); border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--ink-soft); }
@@ -404,7 +404,7 @@
 
 .project-row .project-row__actions .project-row__menu-btn {
   background: var(--surface-2);
-  color: var(--brand-ink);
+  color: var(--ink);
 }
 
 .project-row .project-row__actions .h-icon-btn--solid {
@@ -1627,7 +1627,7 @@
   height: var(--size-18);
   margin-top: var(--size-1);
   border-radius: var(--size-1);
-  background: var(--brand-ink);
+  background: var(--ink);
 }
 
 .new-conversation__prompt-row:focus-within .new-conversation__caret {

@@ -40,8 +40,8 @@
 }
 
 .h-btn--primary {
-  background: var(--brand-ink);
-  color: var(--on-brand);
+  background: var(--action-bg);
+  color: var(--action-fg);
 }
 
 .h-btn--secondary {
@@ -57,7 +57,7 @@
 
 .h-btn--danger {
   background: var(--danger);
-  color: var(--surface);
+  color: var(--on-danger-action);
 }
 
 .h-btn--sm {
@@ -118,8 +118,8 @@
 .h-icon-btn--size-35 { width: var(--control-35); height: var(--control-35); }
 
 .h-icon-btn--solid {
-  background: var(--brand-ink);
-  color: var(--brand-sun);
+  background: var(--action-bg);
+  color: var(--action-fg);
 }
 
 .h-icon-btn--danger {
@@ -154,7 +154,7 @@
 }
 
 .h-input__field:focus-within {
-  border-color: var(--brand-ink);
+  border-color: var(--focus-line);
 }
 
 .h-input__control {
@@ -214,8 +214,8 @@
 }
 
 .h-search:focus-within {
-  border-color: var(--brand-ink);
-  box-shadow: 0 0 0 var(--size-0-4) var(--brand-ink);
+  border-color: var(--focus-line);
+  box-shadow: 0 0 0 var(--size-0-4) var(--focus-line);
 }
 
 .h-search--pill { border-radius: var(--radius-pill); }
@@ -290,10 +290,10 @@
   width: var(--size-18);
   height: var(--size-18);
   padding: 0;
-  border: var(--border-thick) solid var(--brand-ink);
+  border: var(--border-thick) solid var(--unchecked-line);
   border-radius: var(--size-4);
   background: var(--surface);
-  color: var(--brand-sun);
+  color: var(--action-fg);
   transition:
     background-color 140ms ease,
     border-color 140ms ease;
@@ -305,8 +305,8 @@
 
 .h-choice[aria-checked="true"] .h-choice__box,
 .h-choice[aria-checked="mixed"] .h-choice__box {
-  background: var(--brand-ink);
-  border-color: var(--brand-ink);
+  background: var(--action-bg);
+  border-color: var(--action-bg);
 }
 
 .h-choice--radio[aria-checked="true"] .h-choice__box {
@@ -317,14 +317,14 @@
   width: var(--size-6);
   height: var(--size-6);
   border-radius: var(--radius-pill);
-  background: var(--bg);
+  background: var(--radio-dot);
 }
 
 .h-choice__bar {
   width: var(--size-8);
   height: var(--size-2);
   border-radius: var(--size-1);
-  background: var(--brand-sun);
+  background: var(--action-fg);
 }
 
 .h-choice--disabled {
@@ -375,20 +375,20 @@
   width: var(--size-14);
   height: var(--size-14);
   border-radius: var(--radius-pill);
-  background: var(--surface);
+  background: var(--switch-knob);
   transition:
     transform 200ms var(--sidebar-ease),
     background-color 180ms ease;
 }
 
 .h-switch[aria-checked="true"] .h-switch__track {
-  background: var(--brand-ink);
-  border-color: var(--brand-ink);
+  background: var(--action-bg);
+  border-color: var(--action-bg);
 }
 
 .h-switch[aria-checked="true"] .h-switch__knob {
   transform: translateX(var(--size-16));
-  background: var(--brand-sun);
+  background: var(--action-fg);
 }
 
 .h-switch--disabled {
@@ -413,7 +413,7 @@
 
 .h-status-badge--claimed {
   background: var(--info);
-  color: var(--surface);
+  color: var(--on-status);
 }
 
 .h-status-badge--in-progress {
@@ -423,17 +423,17 @@
 
 .h-status-badge--in-review {
   background: var(--warning);
-  color: var(--surface);
+  color: var(--on-status);
 }
 
 .h-status-badge--approved {
   background: var(--success);
-  color: var(--surface);
+  color: var(--on-status);
 }
 
 .h-status-badge--blocked {
   background: var(--danger);
-  color: var(--surface);
+  color: var(--on-status);
 }
 
 .h-status-badge--pending {
@@ -469,12 +469,12 @@
 
 .h-tag--success {
   background: var(--success);
-  color: var(--surface);
+  color: var(--on-status);
 }
 
 .h-tag--danger {
   background: var(--danger);
-  color: var(--surface);
+  color: var(--on-status);
 }
 
 /* ---------- Avatar ---------- */
@@ -569,7 +569,7 @@
 }
 
 .h-nav-item.is-active {
-  background: var(--brand-ink);
+  background: var(--selection);
   color: var(--on-brand);
 }
 
@@ -743,7 +743,7 @@
 .h-progress__bar {
   height: var(--size-8);
   border-radius: var(--radius-pill);
-  background: var(--brand-ink);
+  background: var(--action-bg);
   transition: width 320ms var(--sidebar-ease);
 }
 
@@ -815,12 +815,12 @@
   background: var(--surface);
   border: var(--border-thick) solid var(--border);
   border-radius: var(--size-4);
-  color: var(--brand-sun);
+  color: var(--action-fg);
 }
 
 .h-task-row__check[aria-checked="true"] {
-  background: var(--brand-ink);
-  border-color: var(--brand-ink);
+  background: var(--action-bg);
+  border-color: var(--action-bg);
 }
 
 .h-task-row__main {
@@ -945,8 +945,8 @@
   width: fit-content;
   padding: var(--size-6) var(--size-10);
   border-radius: var(--size-6);
-  background: var(--brand-ink);
-  color: var(--surface);
+  background: var(--ink);
+  color: var(--bg);
   font-family: var(--font-sans);
   font-size: var(--text-xs);
   line-height: 1.3;
@@ -1056,7 +1056,7 @@
 }
 
 .h-select__control[aria-expanded="true"] {
-  border-color: var(--brand-ink);
+  border-color: var(--focus-line);
   border-width: var(--border-thick);
 }
 
@@ -1494,12 +1494,12 @@
 
 .h-message--reviewer .h-message__avatar {
   background: var(--info);
-  color: var(--surface);
+  color: var(--on-status);
 }
 
 .h-message--worker .h-message__avatar {
   background: var(--success);
-  color: var(--surface);
+  color: var(--on-status);
 }
 
 .h-message__content {
@@ -1634,7 +1634,7 @@
   padding: var(--size-2) var(--size-6);
   border-radius: var(--radius-pill);
   background: var(--success);
-  color: var(--surface);
+  color: var(--on-status);
   font-family: var(--font-sans);
   font-size: var(--size-9);
   font-weight: 600;
@@ -1704,8 +1704,8 @@
   height: var(--size-30);
   border: 0;
   border-radius: var(--radius-sm);
-  background: var(--brand-ink);
-  color: var(--brand-sun);
+  background: var(--action-bg);
+  color: var(--action-fg);
   transition: opacity 140ms ease;
 }
 
@@ -1770,12 +1770,12 @@
 }
 
 .h-progress__native::-webkit-progress-value {
-  background: var(--brand-ink);
+  background: var(--action-bg);
   border-radius: var(--radius-pill);
 }
 
 .h-progress__native::-moz-progress-bar {
-  background: var(--brand-ink);
+  background: var(--action-bg);
   border-radius: var(--radius-pill);
 }
 
@@ -2137,12 +2137,12 @@
 
 .h-agent-message__avatar--info {
   background: var(--info);
-  color: var(--surface);
+  color: var(--on-status);
 }
 
 .h-agent-message__avatar--success {
   background: var(--success);
-  color: var(--surface);
+  color: var(--on-status);
 }
 
 .h-agent-message__summary {

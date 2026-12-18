@@ -359,7 +359,7 @@
 .s-action--danger {
   background: var(--danger);
   border-color: var(--danger);
-  color: var(--surface);
+  color: var(--on-danger-action);
 }
 
 .s-action--danger:hover {
@@ -574,7 +574,7 @@
 }
 
 .h-settings-section--expanded .h-settings-section__heading {
-  background: var(--brand-ink);
+  background: var(--selection);
   color: var(--on-brand);
 }
 
@@ -876,7 +876,7 @@
 
 .hierarchy-preset-card.is-active {
   border-width: var(--border-thick);
-  border-color: var(--brand-ink);
+  border-color: var(--focus-line);
 }
 
 .hierarchy-preset-card__head {
@@ -1066,7 +1066,7 @@
 
 .hierarchy-swatch.is-selected {
   border-width: var(--border-thick);
-  border-color: var(--brand-ink);
+  border-color: var(--ink);
 }
 
 .hierarchy-textarea-sm {
