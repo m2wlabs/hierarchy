@@ -609,3 +609,109 @@ to the owner instead of being decided here.
   merge driver sleeps 3 s; a second client's `get_available_tasks` and a direct
   DB read both answer promptly while the merge is in flight) and
   `tests::blocking_maps_join_errors_to_internal`.
+
+## Phase 3
+
+- **D11 Rule-based only.** Evidence validation, anti-fake checks, hooks, review
+  routing and the escalation ladder are deterministic Rust. No LLM calls, no
+  embeddings, no network calls. Findings use stable codes; every validation run
+  is stored in append-only `validation_runs`. A failed validation closes the
+  attempt (`validation_failed`) and the next post starts a fresh attempt, so
+  rejected evidence is never re-validated; reusing a checksum from an earlier
+  rejected attempt is caught by replay detection (`evidence.replayed`).
+- **D12 No scripts in hooks.** Hooks are declarative rules only: `secret_scan`,
+  `path_guard`, `forbidden_pattern`, `max_diff_size`, `required_file_changed`,
+  `require_evidence_kind`, `import_boundary`. Params are schema-validated
+  (`hook_rule_schema`), regexes are length/complexity bounded, hook evaluation
+  has a wall-clock budget (`hooks.evaluation_budget_ms`, default 500 ms; over
+  budget becomes `hook.timeout` blocked). Boundaries: `before_claim`,
+  `before_complete`, `before_review`, `after_complete` (non-blocking actions
+  only). Scopes: global, plan, project, stage, phase, task (union, most
+  specific first). `before_claim` rejects with `hook.blocked`;
+  `before_complete`/`before_review` blocks drive `validation_failed` with
+  findings. `hook_runs` is append-only; hooks are never deleted (disable or
+  update with a new version). Waivers live in append-only `policy_exceptions`,
+  require a non-empty reason and are human-only (leaders cannot waive).
+- **D13 Reviewer independence and policy.** Default policy `min_tier=leader`,
+  no allowlist/pin/capabilities, `require_human_approval=false`,
+  `approvals_required=1` (1..5). Self-review is blocked for every attempt and
+  for every review row; a reviewer who already approved the current request
+  is not eligible again. Policy is stored per scope (workspace/project/stage/
+  phase/task, most specific wins), validated and snapshotted into
+  `review_requests`. Review leases have 30-minute default duration
+  (`review.lease_minutes`), fencing tokens, and are released on decision,
+  reassignment, pin change or expiry. Expired leases return to the queue; three
+  expired leases open a human-level `review_lease_abandoned` escalation. Humans
+  alone set policy, pin/reassign reviewers and decide reviews (`human_decide`
+  records `actor_type='human'`).
+- **D14 Escalation ladder.** Leader-level escalations get a 60-minute default
+  deadline (`escalation.leader_timeout_minutes`); `sweep_escalations` moves
+  overdue ones to the human level and audits `escalation.level_changed`.
+  `no_eligible_reviewer`, `review_lease_abandoned` and a repeated reason after
+  a previously resolved leader escalation go straight to a human. Validation
+  failures open `validation_failure_loop` at `agents.validation_failure_threshold`
+  (default 5). Leader actions (`send_back_with_guidance`, `reassign`,
+  `request_human`) are accepted over MCP for the assigned leader; guidance is
+  stored in `task_guidance` and shown in `get_task_context`. Internal Resume
+  transitions from leader actions run as the system actor after the action was
+  authorized. Leaders cannot approve tasks or waive hooks.
+- **D15 Human-only actions and sovereignty.** Plan edits/locks, waivers,
+  review policy/pin/reassign/human decision, project pause, vault export and
+  `project.verify_command` are human-only (enforced in the Hub service, not in
+  the UI). `project_reveal` opens the project root through
+  `tauri-plugin-opener` with no path argument, so it cannot reveal arbitrary
+  files.
+- **D16 Optional verify command.** Project setting `project.verify_command` is
+  an argv list of strings; anything else is `input.invalid`. It runs with no
+  shell, a scrubbed environment (only PATH/HOME/SystemRoot/TMP/LANG/COMSPEC
+  style variables), stdout/stderr drained on reader threads, in the task
+  worktree, with timeout `project.verify_command_timeout_seconds` (default
+  120 s, clamped 1..3600). Non-zero exit, spawn failure or timeout is
+  `merge_check_failed`; the task returns to `in_progress` with a fresh lease
+  and the worker can fix and resubmit. Agent-authored diff/task content never
+  supplies or alters the command.
+- **D17 Encrypted evidence vault.** Blobs live at
+  `<data_dir>/vault/<sha256[0..2]>/<sha256>` (SHA-256 of plaintext), encrypted
+  with AES-256-GCM using the 32-byte `vault-key` keychain secret (hex, created
+  on first use; fail closed). Each write uses a fresh 96-bit nonce stored as
+  the first 12 bytes; writes are tmp file + fsync + rename; reads decrypt,
+  verify the checksum and return `vault.corrupt` on any mismatch. `vault_verify`
+  scans blobs and artifact rows for missing/corrupt entries and publishes
+  `vault.integrity_failed`. Evidence payloads are redacted before display.
+  Defaults: artifact 5 MiB (`evidence.max_artifact_bytes`), screenshot 5 MiB /
+  200x200 (`evidence.min_screenshot_dimension`, flat colour rejected), log
+  256 KiB (`evidence.max_log_bytes`), 100 items per task
+  (`evidence.max_items_per_task`).
+- **D18 Active UI context and Next.js build.** Active workspace/project ids are
+  persisted with `settings_get`/`settings_set` at computer scope
+  (`ui.active_workspace_id`, `ui.active_project_id`), not localStorage. The
+  production build script is `next build --webpack`: Turbopack exited with
+  status 9 (`memory allocation ... failed`) on the development machine even
+  with free RAM, while webpack completes the static export reliably. Shiki is
+  loaded through fine-grained dynamic imports (`shiki/core`,
+  `shiki/engine/javascript`, `shiki/langs/diff.mjs`,
+  `shiki/themes/github-dark.mjs`) to keep the client bundle small.
+- **Claim lexicon** (`CLAIM_LEXICON` in `evidence/validate.rs`):
+  `test_output` required for "tests pass", "all tests pass", "tests are
+  passing", "all green", "all tests green", "test suite passes", "tests
+  succeeded"; `command_result` required for "builds successfully", "build
+  succeeds", "build passes", "compiles cleanly", "build is green", "lint
+  passes", "lint is clean"; `screenshot` required for "ui complete", "ui is
+  complete", "ui is done", "screenshot attached", "screenshots attached".
+  Negations ("not ", "n't", "never ") within the preceding 12 characters are
+  ignored. A claim whose required kind is present but failed validation is also
+  `evidence.claim_unbacked`.
+- **Other Phase 3 settings:** `agents.validation_failure_threshold` (5),
+  `review.lease_minutes` (30), `escalation.leader_timeout_minutes` (60),
+  `hooks.evaluation_budget_ms` (500), `evidence.max_screenshot_bytes`,
+  `evidence.min_screenshot_dimension`, `evidence.max_log_bytes`,
+  `evidence.max_items_per_task`, plus `project.verify_command` /
+  `project.verify_command_timeout_seconds` above.
+- **Performance:** `validation_and_hooks_for_2000_line_diff_under_500ms_on_encrypted_file_db`
+  parses a 2,000-line unified diff, validates a `file_diff` record and runs
+  two blocking hook boundaries (secret scan + forbidden pattern) against an
+  encrypted file database, including `hook_runs` writes. Measured on this
+  machine (debug test build): **28 ms** (budget 500 ms).
+- **Merged error code:** verify-command and hook merge-check failures use
+  `merge_check_failed` (documented in `ui-contract.md`); other merge failures
+  stay `merge.failed`.

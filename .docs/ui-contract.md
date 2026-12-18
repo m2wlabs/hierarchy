@@ -54,6 +54,11 @@ Conventions:
 | `stage.not_found` | Unknown stage id | no |
 | `agent.not_found` / `agent.name_taken` / `auth.invalid_token` | Agent registry / MCP bearer token | no |
 | `internal` | Unexpected error | no |
+| `hook.blocked` | A blocking hook rejected claim/merge (findings included) | no |
+| `review.lease_held` / `review.lease_not_held` | Another reviewer holds the review lease; caller does not hold the lease/fencing token | yes / no |
+| `merge_check_failed` | Hook or `project.verify_command` merge check failed; task back to `in_progress` | no (fix and resubmit) |
+| `vault.corrupt` | Vault blob missing, failed authentication or checksum mismatch | no |
+| `task.agent_excluded` | Task excludes this agent after reassignment | no |
 
 ## Events
 
@@ -87,6 +92,15 @@ Phase 2 kinds (all listed in `HUB_EVENT_KINDS` in `lib/hub/events.ts`):
 `task.merged`, `task.conflict`, `task.merge_failed`, `task.worktree_created`,
 `escalation.opened`, `budget.warning`, `budget.paused`, `agent.token_issued`,
 `agent.token_revoked`, `recovery.inconsistent_tasks`, `mcp.status`.
+
+Phase 3 kinds (all listed in `HUB_EVENT_KINDS` in `lib/hub/events.ts`):
+`evidence.posted`, `evidence.validated`, `evidence.rejected`, `hook.fired`,
+`hook.blocked`, `hook.waived`, `review.requested`, `review.claimed`,
+`review.released`, `review.reassigned`, `review.policy_changed`,
+`escalation.level_changed`, `escalation.resolved`, `vault.integrity_failed`,
+`project.paused`, `project.resumed`, `task.guidance`.
+Findings on `evidence.validated`/`evidence.rejected` and `hook.blocked` carry
+`{ code, kind?, evidence_id?, message, severity }`.
 
 **Resync pattern:** keep the highest `seq` seen. On a `seq` gap (or on window
 focus after a reconnect) refetch every list the current screen shows; the
@@ -513,6 +527,126 @@ limit and the 12 MCP tools.
 | `agent.token_issued` / `agent.token_revoked` | `agent` | `{ name, tier }` | refresh agents (never the token) |
 | `recovery.inconsistent_tasks` | `hub:recovery` | `{ inconsistentTasks, orphanWorktrees, mergeRetries }` | warning banner on **Project Dashboard** / **Settings > Advanced** |
 | `mcp.status` | `hub:mcp` | `{ running, port, error? }` | **Settings > Agents > MCP server** indicator (see `mcp-dev.md`) |
+
+# Phase 3
+
+## Validation, hooks, review, escalation and vault commands
+
+All commands return `HubError` as `{ code, message, retryable, findings? }`
+(`findings` on `evidence.invalid`/`hook.blocked`). Finding codes:
+`evidence.missing_kind`, `evidence.tests_failed`, `evidence.no_tests_ran`,
+`evidence.unparseable_test_output`, `evidence.claim_unbacked`,
+`evidence.replayed`, `evidence.stale`, `evidence.diff_mismatch`,
+`evidence.diff_empty`, `evidence.screenshot_invalid`,
+`evidence.command_failed`, `evidence.command_mismatch`, `evidence.too_large`,
+`evidence.too_many`, `evidence.secret_detected`, `evidence.log_invalid`,
+`evidence.pattern_missing`, `evidence.assertion_empty`, `hook.blocked`,
+`hook.timeout`. Each finding is
+`{ code, kind?, evidence_id?, message, severity }`.
+
+### `hooks_list` / `hook_create` / `hook_update` / `hook_toggle` / `hook_rule_schema` / `hook_waive` / `hook_runs`
+- `hooks_list` -> `HookDto[]`: `{ id, scope, scope_ref, boundary, rule_type,
+  params_json, action, severity, source, enabled, version, created_by,
+  created_at, updated_at }`.
+- `hook_create(input: HookInputDto)` / `hook_update(id, input)`:
+  `HookInputDto = { scope, scope_ref, boundary, rule_type, params, action,
+  severity? }`. Scopes: `global|plan|project|stage|phase|task`; boundaries:
+  `before_claim|before_complete|before_review|after_complete`; rule types:
+  `secret_scan|path_guard|forbidden_pattern|max_diff_size|
+  required_file_changed|require_evidence_kind|import_boundary`; actions:
+  `block|warn|notify|require_evidence`. Unknown params or bad regex ->
+  `input.invalid`. Human-only; hooks cannot be deleted.
+- `hook_toggle(id, enabled)` -> `HookDto`.
+- `hook_rule_schema(rule_type)` -> JSON Schema for the rule params form.
+- `hook_waive(hook_id, task_id?, scope?, scope_ref?, reason)` ->
+  `PolicyExceptionDto`. Human-only, reason mandatory; task_id or scope required.
+- `hook_runs(task_id)` -> `HookRunDto[]`: `{ id, hook_id, hook_version, task_id,
+  attempt_id, boundary, outcome, findings, created_at }`.
+- Screen: **Settings > Hooks** and **Task detail > Hooks**; block findings show
+  as an `Alert` on the task.
+
+### `validation_runs(task_id)`
+- Returns `ValidationRunDto[]`: `{ id, task_id, attempt_id, findings, outcome
+  ("passed"|"failed"), created_at }`. Append-only history; latest is shown in
+  Task detail and `get_task_context`.
+
+### `review_policy_get(scope, scope_ref)` / `review_policy_set(scope, scope_ref, policy)` / `review_policy_effective(task_id)`
+- `scope`: `workspace|project|stage|phase|task`.
+- `ReviewPolicyDto = { min_tier, allowed_agent_ids: string[] | null,
+  pinned_agent_id: string | null, required_capabilities: string[],
+  require_human_approval: boolean, approvals_required: number (1..5) }`.
+- Default `min_tier = "leader"`, `approvals_required = 1`. `set` is human-only,
+  validated, audited and re-snapshots open unclaimed requests.
+- Screen: **Settings > Review policy** (`ReviewPolicyForm` at workspace or
+  project scope) and Task detail policy override.
+
+### `review_requests_list()`
+- Returns active `ReviewRequestDto[]`: `{ id, task_id, attempt_id,
+  policy_snapshot, status, claimed_by, created_at, updated_at }`.
+
+### `review_reassign(task_id, to_agent_id?)` / `review_pin(task_id, agent_id?)`
+- Human-only; returns `ReviewPolicyDto`. `reassign` validates the target,
+  releases any active review lease, returns the request to the queue and
+  audits `review.reassigned`. `pin` sets/clears `pinned_agent_id` (releases a
+  lease held by another reviewer).
+
+### `review_human_decide(task_id, approved, feedback?, inspected)`
+- Human-only; `inspected: InspectedEvidenceDto[]` (`{ id, checksum_sha256 }`)
+  must match the latest evidence exactly. Returns `TaskDto`; recorded as a
+  human review (`actor_type='human'`) and audited.
+
+### `artifacts_list(task_id)` / `evidence_artifact_read(artifact_id)` / `vault_verify()` / `evidence_export(artifact_id, path)`
+- `artifacts_list` -> `ArtifactDto[]`: `{ id, evidence_id, task_id, kind,
+  sha256, size_bytes, mime, filename, created_at }`.
+- `evidence_artifact_read` -> `ArtifactContentDto`: `{ artifact, data_base64 }`
+  (decrypted preview; `vault.corrupt` on failure).
+- `vault_verify` -> `VaultVerifyDto`: `{ ok, checked, missing[], corrupt[] }`.
+- `evidence_export` -> path string; human-only, refuses paths inside the data
+  directory, audits `evidence.exported`.
+
+### `project_pause(project_id, reason?)` / `task_guidance(task_id)` / `project_reveal(project_id)`
+- `project_pause` is human-only; blocks working tasks and defers merges until
+  resume; returns `ProjectDto`.
+- `task_guidance(task_id)` -> `{ id, escalation_id, guidance, created_by,
+  created_at }[]` from leader escalation resolutions.
+- `project_reveal` opens the project root in the OS file manager (no arbitrary
+  path argument).
+
+### `escalation_list` / `escalation_resolve`
+- `EscalationDto` adds `reason`, `leader_agent_id`, `deadline_at`; `level` is
+  `leader` or `human`. `escalation_resolve(escalation_id, action, note?)` is
+  human-only with `reset_counter|reassign|amend_feedback|cancel_hold`.
+  Leader actions (`send_back_with_guidance`, `reassign`, `request_human`) are
+  exposed via MCP `resolve_escalation` for the assigned leader.
+
+## Phase 3 smoke test
+
+1. Open a project with a locked plan; create a `worker` and a `reviewer`
+   (leader) token. Add a task-scoped `secret_scan` hook at `before_complete`
+   (block) in **Settings > Hooks**; the form renders from `hook_rule_schema`.
+2. With MCP Inspector (see `mcp-dev.md`), claim task `a`, commit a fake diff
+   claim in `post_evidence` -> result is `evidence.invalid` with
+   `evidence.diff_mismatch` findings; **Task detail** shows the failed
+   validation run and the task stays `in_progress`.
+3. Commit a file containing a secret and post real evidence -> `hook.blocked`
+   findings; `check_hooks` reports blocked; **Task detail > Hooks** shows the
+   blocked run. Remove the secret, commit the fix and post evidence again ->
+   task moves to `in_review`.
+4. Reviewer calls `get_review_queue` (sees only eligible tasks), `claim_review`,
+   then `post_review` approved -> task merges (`merge_status = merged`) and the
+   dependent task `b` appears in `get_available_tasks`.
+5. For the mid-flight variant, set a task review policy pin or call
+   `review_reassign` in the UI to reviewer-2: reviewer-1 disappears from the
+   queue with `review.not_eligible`, reviewer-2 claims and approves.
+6. Resolve an escalation as leader (`send_back_with_guidance`) -> guidance
+   appears in `get_task_context` and Task detail; leader timeout moves the
+   escalation to a human (`escalation.level_changed`).
+7. **Settings > Vault** shows `vault_verify` OK; export an artifact to a folder
+   outside the data directory; corrupt a vault blob on disk -> verify reports it
+   corrupt (`vault.corrupt` on read).
+8. Pause the project from the titlebar -> pause event appears, working tasks are
+   blocked; resume restores them. **Audit Log** ends with the matching human,
+   agent and system rows, and **Verify chain** is OK.
 
 ## Manual verification script (dev console)
 

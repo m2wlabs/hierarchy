@@ -98,8 +98,54 @@ payload `{ "tool", "ok" }`; mutating services add their own audit rows.
 | `post_review` | `task_id`, `approved`, optional `feedback`, `inspected_evidence: [{ id, checksum_sha256 }]` | Reviewer-only. Self-review returns `review.self_review`; stale or partial evidence lists return `review.stale_evidence`. Approval triggers the merge gate. |
 | `report_usage` | `project_id`, optional `task_id` / `stage_id`, `provider`, `model`, `input_tokens`, `output_tokens`, `cached_tokens`, `cost_micro_usd`, `source` | **Phase 2 addition:** feeds the cost guard and returns warnings, breaches and `enforcement_errors`. |
 
-Evidence `kind` values follow the plan (Phase 2: `command_result`,
-`test_output`, `diff_summary`, `screenshot`, `log_excerpt`, `manual_note`).
+Phase 3 additions (`check_hooks`, `report_hook_violation`, `claim_review`,
+`release_review`, `get_escalations`, `resolve_escalation`):
+- `post_evidence` takes an optional `artifact` (`{ filename?, mime, data_base64 }`)
+  that is stored in the encrypted vault; inline `payload` stays limited to
+  64 KiB. Validation runs immediately; `evidence.invalid` includes a `findings`
+  array (`code`, `kind`, `evidence_id`, `message`, `severity`). A failed
+  validation rejects the attempt; the next `post_evidence` starts a fresh
+  attempt. Claims in assertion/manual-note payloads are cross-checked against
+  the claim lexicon and the Hub-recomputed worktree diff.
+- `check_hooks` takes `task_id`: dry-runs the effective hooks at every boundary
+  (no state change, no `hook_runs`). Returns `{ task_id, blocked, boundaries:
+  [{ boundary, blocked, findings }] }`.
+- `report_hook_violation` takes `task_id`, optional `hook_id`, `details`
+  (required, non-empty), optional `severity` (`warning` default, `critical`
+  opens a `critical_hook_violation` escalation). Audited; returns
+  `{ recorded, task_id, escalation_id? }`.
+- `claim_review` takes `task_id`: reviewer must satisfy the policy snapshot,
+  tier and capabilities, must not be the author of any attempt, and must not
+  already hold a review lease (`review.lease_held`). Returns `{ lease_id,
+  request_id, task_id, reviewer_agent_id, fencing_token, expires_at }`.
+- `release_review` takes `task_id`, optional `fencing_token`: releases the
+  caller's lease (`review.lease_not_held` if not held).
+- `get_review_queue` takes optional `plan_id`: returns only tasks the caller
+  is eligible to review, with latest evidence ids/checksums and lease holder.
+- `post_review` takes `task_id`, `approved`, optional `feedback`,
+  `inspected_evidence: [{ id, checksum_sha256 }]`. Reviewer must be eligible
+  and inspect the exact latest evidence set. Approval runs `before_review`
+  hooks and the merge gate (hooks + optional `project.verify_command`); a
+  failing check returns `merge_check_failed` with the task back in
+  `in_progress`.
+- `get_escalations` takes optional `include_resolved` (default `false`):
+  returns `{ escalations: [...] }` visible to the caller (assigned leaders see
+  their leader escalations plus human-level ones) with `{ id, task_id, level,
+  status, reason, leader_agent_id, deadline_at, created_at, resolved_at,
+  resolution }`.
+- `resolve_escalation` takes `escalation_id`, `action`, optional `guidance`.
+  The assigned leader may use `send_back_with_guidance`, `reassign`
+  (excluding the failing agent) or `request_human`; workers get
+  `state.forbidden`. Leaders never approve or waive. Returns `{ task }`.
+- `get_task_context` adds `validation_findings` (latest run `{ outcome,
+  findings, created_at }` or `null`), `guidance` (leader guidance rows),
+  `rejection_feedback`, and `escalations` (open escalations for the task).
+- `get_review_queue` requires the caller to be a reviewer-tier agent; under
+  the default policy (`min_tier = leader`) worker tokens see an empty queue.
+
+Evidence `kind` values follow the plan (`command_result`, `test_output`,
+`diff_summary`, `screenshot`, `log_excerpt`, `manual_note`, `file_diff`,
+`assertion`).
 
 ## Error mapping
 
@@ -124,7 +170,13 @@ Streamable HTTP client against the server and covers:
   (`lease.stale` for evidence/renew/release), missing/malformed/unknown/revoked
   tokens (401, no tool audit rows), foreign `Origin` (403), contended lock
   (`lock.contended`, hidden from `get_available_tasks`), unready dependency
-  (`task.dependencies_not_ready`).
+  (`task.dependencies_not_ready`);
+- Phase 3 flow: fake `file_diff` rejected with `evidence.diff_mismatch`,
+  secret hook blocked with `hook.blocked`, `check_hooks` blocked report,
+  `report_hook_violation`, real evidence moves to `in_review`, human
+  `review_reassign` to reviewer-2 makes reviewer-1 ineligible
+  (`review.not_eligible`), reviewer-2 claims/reviews, merge unlocks the
+  dependent task, and `get_escalations` returns the expected shape.
 
 Run it with:
 
