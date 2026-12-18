@@ -35,10 +35,13 @@
   justify-content: space-between;
   gap: 8px;
   flex: none;
-  height: 35px;
-  padding: 2.5px 8px;
+  /* 32px matches the native Windows caption height; +1px for the bottom border. */
+  height: 33px;
+  padding: 0 0 0 8px;
   background: var(--bg);
   border-bottom: var(--border-thin) solid var(--border);
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 .titlebar__left,
@@ -47,6 +50,86 @@
   align-items: center;
   gap: 8px;
   min-width: 0;
+}
+
+.titlebar__right {
+  margin-left: auto;
+}
+
+/* ---------- Window caption buttons (Windows-style, 46 x 32) ---------- */
+.window-controls {
+  display: flex;
+  align-self: stretch;
+  flex: none;
+  margin-left: 4px;
+}
+
+.window-controls__btn {
+  display: grid;
+  place-items: center;
+  width: 46px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--ink);
+  cursor: default;
+  transition: background-color 80ms linear;
+}
+
+.window-controls__glyph {
+  font-family: "Segoe Fluent Icons", "Segoe MDL2 Assets", "Segoe UI Symbol", sans-serif;
+  font-size: 10px;
+  line-height: 1;
+  font-weight: 400;
+  pointer-events: none;
+}
+
+.window-controls__btn svg {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+
+.window-controls__btn:hover {
+  background: rgba(0, 16, 16, 0.07);
+}
+
+.window-controls__btn:active {
+  background: rgba(0, 16, 16, 0.11);
+}
+
+.window-controls__btn--close:hover {
+  background: #c42b1c;
+  color: #ffffff;
+}
+
+.window-controls__btn--close:active {
+  background: #b22a1b;
+  color: #ffffff;
+}
+
+.window-controls__btn:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: -2px;
+}
+
+/* Drag handle for pages without a Titlebar (e.g. /brand). */
+.window-strip {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 50;
+  display: flex;
+  justify-content: flex-end;
+  height: 32px;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 .titlebar__brand {

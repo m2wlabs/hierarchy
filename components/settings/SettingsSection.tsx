@@ -51,7 +51,7 @@ export default function SettingsSection({
         onClick={handleToggle}
       >
         <span className="h-settings-section__icon">
-          <TablerIcon name={icon} size={16} />
+          <TablerIcon name={icon} size={14} />
         </span>
         <span className="h-settings-section__label">{label}</span>
         {count !== undefined && count !== "" ? (

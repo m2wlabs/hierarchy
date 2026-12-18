@@ -5,6 +5,7 @@ import Button from "@/components/ui/Button";
 import StatusBadge from "@/components/ui/StatusBadge";
 import Logo from "@/components/ui/Logo";
 import { SidebarSimpleGlyph } from "@/components/ui/Icon";
+import WindowControls from "./WindowControls";
 
 export type TitlebarStagePhase = {
   stage: string;
@@ -42,8 +43,8 @@ export default function Titlebar({
   statuses = [],
 }: TitlebarProps) {
   return (
-    <header className="titlebar">
-      <div className="titlebar__left">
+    <header className="titlebar" data-tauri-drag-region>
+      <div className="titlebar__left" data-tauri-drag-region>
         <Link
           href="/brand"
           className="titlebar__brand"
@@ -68,6 +69,7 @@ export default function Titlebar({
       {stagePhase ? (
         <div
           className="titlebar__stage"
+          data-tauri-drag-region
           aria-label={`Stage ${stagePhase.stage} ${stagePhase.phase}`}
         >
           <span className="titlebar__stage-name">{stagePhase.stage}</span>
@@ -75,7 +77,7 @@ export default function Titlebar({
         </div>
       ) : null}
 
-      <div className="titlebar__right">
+      <div className="titlebar__right" data-tauri-drag-region>
         {statuses.map((status) => (
           <span
             key={status.id}
@@ -115,6 +117,7 @@ export default function Titlebar({
           <SidebarSimpleGlyph size={20} />
         </button>
       </div>
+      <WindowControls />
     </header>
   );
 }

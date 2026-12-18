@@ -1,5 +1,6 @@
 import Link from "next/link";
 import Logo from "@/components/ui/Logo";
+import WindowDragStrip from "@/components/shell/WindowDragStrip";
 import ScrollArea from "@/components/ui/ScrollArea";
 
 type BrandChip = {
@@ -90,6 +91,7 @@ const SUPPORT_CHIPS: BrandChip[] = [
 export default function BrandPage() {
   return (
     <div className="brand-page">
+      <WindowDragStrip />
       <ScrollArea>
         <div className="brand-content">
           <header className="brand-header">

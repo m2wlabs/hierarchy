@@ -17,7 +17,10 @@ const nextConfig: NextConfig = {
   ...(hubDev ? { pageExtensions: ["tsx", "ts", "jsx", "js", "hub.tsx"] } : {}),
   turbopack: {
     rules: {
-      "*.css": {
+      // Only app/globals.css uses Tailwind (@import "tailwindcss"); scoping
+      // the loader keeps plain stylesheets in app/styles/ out of
+      // @tailwindcss/turbopack so they cannot be corrupted on hot reload.
+      "globals.css": {
         loaders: ["@tailwindcss/turbopack"],
         as: "*.css",
       },

@@ -32,7 +32,7 @@ export default function NavItem({
   const content = (
     <>
       <span className="h-nav-item__icon">
-        <TablerIcon name={icon} size={16} />
+        <TablerIcon name={icon} size={14} />
       </span>
       <span className="h-nav-item__label">{label}</span>
       <span className="h-nav-item__spacer" />
