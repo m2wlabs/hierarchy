@@ -15,13 +15,13 @@ const PROJECT_MENU_ITEMS: {
   id: ProjectMenuAction;
   icon: TablerIconName;
   label: string;
-  iconTone?: "default" | "warning";
+  iconTone?: "default" | "warning" | "danger";
 }[] = [
   { id: "pin", icon: "pin", label: "Pin Project" },
   { id: "copy", icon: "copy", label: "Copy Project Name" },
   { id: "settings", icon: "settings", label: "Project Settings" },
   { id: "explorer", icon: "folder", label: "Show in File Explorer", iconTone: "warning" },
-  { id: "delete", icon: "trash", label: "Delete Project" },
+  { id: "delete", icon: "trash", label: "Delete Project", iconTone: "danger" },
 ];
 
 export default function ProjectMenu({ onAction, disabled = {}, className = "" }: ProjectMenuProps) {

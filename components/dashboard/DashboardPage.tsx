@@ -28,7 +28,7 @@ import { HubBlockingError, HubErrorAlert, LoadingLine } from "@/components/dashb
 import { hub, HubError } from "@/lib/hub/client";
 import { isBlockingHubError } from "@/lib/hub/react/errors";
 import { useHub, useHubMutation, useHubQuery } from "@/lib/hub/react";
-import { useHubWorkspace } from "@/lib/hub/react/workspace";
+import { useBranchPlaceholder, useHubWorkspace } from "@/lib/hub/react/workspace";
 
 const TAB_INFO: Record<RightTabId, Pick<RightTab, "label" | "icon">> = {
   review: { label: "Review", icon: "files" },
@@ -72,6 +72,14 @@ function toRightTab(id: RightTabId): RightTab {
   return { id, ...TAB_INFO[id] };
 }
 
+const ADD_PROJECT_OPTION = "+ Add project…";
+
+function folderBasename(rawPath: string): string {
+  const cleaned = rawPath.trim().replace(/^["']|["']$/g, "").replace(/[\\/]+$/, "");
+  const parts = cleaned.split(/[\\/]/).filter(Boolean);
+  return parts[parts.length - 1] ?? "";
+}
+
 export default function DashboardPage({ initialPage = "new-conversation" }: { initialPage?: LeftSidebarPage }) {
   const [leftOpen, setLeftOpen] = useState(true);
   const [rightOpen, setRightOpen] = useState(false);
@@ -86,7 +94,6 @@ export default function DashboardPage({ initialPage = "new-conversation" }: { in
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [prompt, setPrompt] = useState("");
-  const [branchChoice, setBranchChoice] = useState("");
   const [sendingPrompt, setSendingPrompt] = useState(false);
   const [conversationError, setConversationError] = useState<HubError | null>(null);
   const ctx = useHub();
@@ -94,6 +101,12 @@ export default function DashboardPage({ initialPage = "new-conversation" }: { in
   const { workspaces, workspace, projects, project, loading, errorMessage, setWorkspace, setProject } = useHubWorkspace();
   const planId = project?.current_plan_version_id ?? null;
   const planQuery = useHubQuery(`plan:${planId ?? "none"}`, () => hub.planTree(planId ?? ""), { enabled: available && planId !== null });
+  const branchesQuery = useHubQuery(
+    `gitRepoBranches:${project?.id ?? "none"}`,
+    () => hub.gitRepoBranches(project?.id ?? ""),
+    { enabled: available && Boolean(project?.id) },
+  );
+  const checkoutBranch = useHubMutation((branch: string) => hub.gitRepoCheckout(project?.id ?? "", branch));
   const [workspaceName, setWorkspaceName] = useState("");
   const [workspaceError, setWorkspaceError] = useState<string | null>(null);
   const createWorkspace = useHubMutation((name: string) => hub.workspaceCreate(name));
@@ -136,6 +149,32 @@ export default function DashboardPage({ initialPage = "new-conversation" }: { in
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [rightFullscreen]);
 
+  useEffect(() => {
+    if (!createDialog || typeof window === "undefined") return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setCreateDialog(null);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [createDialog]);
+
+  const openProjectDialog = () => {
+    createProject.reset();
+    setProjectName("");
+    setRepoPath("");
+    setBaseBranch("");
+    setProjectError(null);
+    setPickError(null);
+    setCreateDialog("project");
+  };
+
+  const openWorkspaceDialog = () => {
+    createWorkspace.reset();
+    setWorkspaceName("");
+    setWorkspaceError(null);
+    setCreateDialog("workspace");
+  };
+
   const selectTask = (id: string | null) => {
     setSelectedTaskId(id);
     if (typeof window !== "undefined") {
@@ -172,21 +211,31 @@ export default function DashboardPage({ initialPage = "new-conversation" }: { in
     if (result) {
       setWorkspaceName("");
       setCreateDialog(null);
+      await ctx.loadQuery("workspaces", () => hub.workspaceList(false));
       ctx.setActiveWorkspaceId(result.id);
     }
   };
 
   const submitProject = async () => {
     setProjectError(null);
-    if (!workspace) return;
-    if (!projectName.trim()) return setProjectError("Enter a project name.");
-    if (!repoPath.trim()) return setProjectError("Choose a git repository folder.");
-    const result = await createProject.run(workspace.id, projectName.trim(), repoPath.trim(), baseBranch.trim() || undefined);
+    if (!workspace) return setProjectError("Create or select a workspace first.");
+    const cleanRepo = repoPath.trim().replace(/^["']|["']$/g, "").trim();
+    const cleanName = projectName.trim() || folderBasename(cleanRepo);
+    if (!cleanName) return setProjectError("Enter a project name.");
+    if (!cleanRepo) return setProjectError("Choose a git repository folder.");
+    const result = await createProject.run(
+      workspace.id,
+      cleanName,
+      cleanRepo,
+      baseBranch.trim() || undefined,
+    );
     if (result) {
       setProjectName("");
       setRepoPath("");
       setBaseBranch("");
+      setActiveConversationId(null);
       setCreateDialog(null);
+      await ctx.loadQuery(`projects:${workspace.id}`, () => hub.projectList(workspace.id));
       ctx.setActiveProjectId(result.id);
     }
   };
@@ -197,11 +246,7 @@ export default function DashboardPage({ initialPage = "new-conversation" }: { in
     setConversationError(null);
     setSendingPrompt(true);
     try {
-      const conversation = await hub.conversationCreate(
-        project.id,
-        "group_chat",
-        text.slice(0, 60) || "New Conversation",
-      );
+      const conversation = await hub.conversationCreate(project.id, "group_chat");
       setActiveConversationId(conversation.id);
       setPrompt("");
       setPage("chat");
@@ -217,7 +262,10 @@ export default function DashboardPage({ initialPage = "new-conversation" }: { in
     setPickError(null);
     try {
       const picked = await hub.workspacePickFolder();
-      if (typeof picked === "string" && picked) setRepoPath(picked);
+      if (typeof picked === "string" && picked) {
+        setRepoPath(picked);
+        setProjectName((current) => (current.trim() ? current : folderBasename(picked)));
+      }
     } catch (error) {
       setPickError(error instanceof Error ? error.message : "Could not open the folder picker.");
     }
@@ -230,9 +278,8 @@ export default function DashboardPage({ initialPage = "new-conversation" }: { in
     sessionSection && activeStage && activePhase
       ? { stage: activeStage.name, phase: activePhase.name }
       : null;
-  const branchOptions = project ? Array.from(new Set([project.integration_branch, project.base_branch].filter((value): value is string => Boolean(value)))) : [];
-  const currentBranch = project?.integration_branch ?? project?.base_branch ?? "No branch";
-  const branchValue = branchChoice || currentBranch;
+  const liveBranches = branchesQuery.data?.branches ?? [];
+  const currentBranch = branchesQuery.data?.current ?? (branchesQuery.loading ? "Checking branch…" : "No branch");
   const paneOpen = rightOpen && (!showLauncher || tabs.length > 0);
   const launcherOnly = rightOpen && showLauncher && tabs.length === 0;
   const effectiveRightFullscreen = rightOpen && rightFullscreen;
@@ -351,16 +398,32 @@ export default function DashboardPage({ initialPage = "new-conversation" }: { in
             activePage={page}
             activeConversationId={activeConversationId}
             onSelectConversation={(conversationId) => setActiveConversationId(conversationId)}
+            onNewConversation={(targetProjectId) => {
+              if (targetProjectId && targetProjectId !== project?.id) {
+                setProject(targetProjectId);
+              }
+              setActiveConversationId(null);
+              setPage("new-conversation");
+            }}
+            onDeleteConversation={(conversationId, nextConversationId) => {
+              if (activeConversationId === conversationId || !nextConversationId) {
+                setActiveConversationId(nextConversationId);
+                if (!nextConversationId && page === "chat") {
+                  setPage("new-conversation");
+                }
+              }
+            }}
+            onSplitConversation={(_conversationId, pane) => {
+              openTab(pane);
+            }}
+            onProjectDeleted={(deletedProjectId) => {
+              if (project?.id === deletedProjectId) {
+                setActiveConversationId(null);
+              }
+            }}
             onNavigate={(next) => setPage(next)}
-            onCreateWorkspace={() => {
-              setWorkspaceError(null);
-              setCreateDialog("workspace");
-            }}
-            onCreateProject={() => {
-              setProjectError(null);
-              setPickError(null);
-              setCreateDialog("project");
-            }}
+            onCreateWorkspace={openWorkspaceDialog}
+            onCreateProject={workspace ? openProjectDialog : openWorkspaceDialog}
           />
         </div>
         <main className={`app-main${sessionSection ? " app-main--session" : ""}`} aria-label="Hierarchy workspace">
@@ -410,20 +473,36 @@ export default function DashboardPage({ initialPage = "new-conversation" }: { in
                   />
                   <Select
                     size="xs"
-                    options={projects.map((item) => item.name)}
+                    options={[...projects.map((item) => item.name), ADD_PROJECT_OPTION]}
                     value={project.name}
-                    onChange={(name) => { const found = projects.find((item) => item.name === name); if (found) setProject(found.id); }}
+                    onChange={(name) => {
+                      if (name === ADD_PROJECT_OPTION) {
+                        openProjectDialog();
+                        return;
+                      }
+                      const found = projects.find((item) => item.name === name);
+                      if (found) {
+                        setActiveConversationId(null);
+                        setProject(found.id);
+                      }
+                    }}
                     className="new-conversation__context-select new-conversation__context-select--project"
                   />
                   <Select
                     size="xs"
-                    options={branchOptions.length ? branchOptions : ["No branch"]}
-                    value={branchValue}
-                    onChange={setBranchChoice}
+                    options={liveBranches.length ? liveBranches : [currentBranch]}
+                    value={currentBranch}
+                    onChange={(nextBranch) => {
+                      if (project && !checkoutBranch.pending && liveBranches.includes(nextBranch) && nextBranch !== currentBranch) {
+                        void checkoutBranch.run(nextBranch);
+                      }
+                    }}
                     className="new-conversation__context-select new-conversation__context-select--branch"
                   />
                   <span className="new-conversation__context-spacer" />
                 </div>
+                {branchesQuery.error ? <HubErrorAlert error={branchesQuery.error} /> : null}
+                {checkoutBranch.error ? <HubErrorAlert error={checkoutBranch.error} /> : null}
                 {conversationError ? <HubErrorAlert error={conversationError} /> : null}
                 <div className="new-conversation__composer">
                   <div className="new-conversation__prompt-row">
@@ -434,6 +513,12 @@ export default function DashboardPage({ initialPage = "new-conversation" }: { in
                       rows={1}
                       value={prompt}
                       onChange={(event) => setPrompt(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter" && !event.shiftKey) {
+                          event.preventDefault();
+                          void sendNewConversation();
+                        }
+                      }}
                     />
                   </div>
                   <div className="new-conversation__composer-actions">
@@ -463,6 +548,7 @@ export default function DashboardPage({ initialPage = "new-conversation" }: { in
               conversationId={activeConversationId}
               onConversationCreated={(conversationId) => setActiveConversationId(conversationId)}
               externalChatError={conversationError}
+              externalSending={sendingPrompt}
               onOpenTask={(id) => { selectTask(id); openTab("review"); }}
             />
           ) : null}
@@ -534,7 +620,13 @@ export default function DashboardPage({ initialPage = "new-conversation" }: { in
             </header>
             <div className="quick-create-modal__body">
               {createDialog === "workspace" ? (
-                <>
+                <form
+                  className="project-create-form"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    void submitWorkspace();
+                  }}
+                >
                   <Input
                     label="Workspace name"
                     hint="Required"
@@ -545,12 +637,12 @@ export default function DashboardPage({ initialPage = "new-conversation" }: { in
                   {workspaceError ? <Alert tone="warning" title="Check the name" text={workspaceError} /> : null}
                   {createWorkspace.error ? <HubErrorAlert error={createWorkspace.error} /> : null}
                   <div className="settings-actions">
-                    <Button tone="primary" disabled={createWorkspace.pending} onClick={() => void submitWorkspace()}>
+                    <Button type="submit" tone="primary" disabled={createWorkspace.pending}>
                       {createWorkspace.pending ? "Creating…" : "Create workspace"}
                     </Button>
                     <Button tone="ghost" onClick={() => setCreateDialog(null)}>Cancel</Button>
                   </div>
-                </>
+                </form>
               ) : (
                 <ProjectCreateForm
                   name={projectName}
@@ -564,6 +656,7 @@ export default function DashboardPage({ initialPage = "new-conversation" }: { in
                   pending={createProject.pending}
                   onPick={() => void pickFolder()}
                   onSubmit={() => void submitProject()}
+                  onCancel={() => setCreateDialog(null)}
                 />
               )}
             </div>
@@ -586,6 +679,7 @@ function ProjectCreateForm({
   pending,
   onPick,
   onSubmit,
+  onCancel,
 }: {
   name: string;
   setName: (value: string) => void;
@@ -598,16 +692,27 @@ function ProjectCreateForm({
   pending: boolean;
   onPick: () => void;
   onSubmit: () => void;
+  onCancel?: () => void;
 }) {
+  const branchPlaceholder = useBranchPlaceholder(repoPath);
   return (
-    <div className="project-create-form">
-      <Input label="Project name" hint="Required" placeholder="My project" value={name} onChange={(event) => setName(event.target.value)} />
+    <form
+      className="project-create-form"
+      onSubmit={(event) => {
+        event.preventDefault();
+        onSubmit();
+      }}
+    >
+      <Input label="Project name" hint="Required (auto-fills from folder name)" placeholder="My project" value={name} onChange={(event) => setName(event.target.value)} />
       <Input label="Git repository folder" hint="Must be an existing git repository" placeholder="Choose a repository folder" value={repoPath} onChange={(event) => setRepoPath(event.target.value)} />
       <Button tone="secondary" size="sm" onClick={onPick}>Choose folder</Button>
-      <Input label="Base branch" hint="Optional; defaults to the current branch" placeholder="main" value={baseBranch} onChange={(event) => setBaseBranch(event.target.value)} />
+      <Input label="Base branch" hint="Optional; defaults to the current branch" placeholder={branchPlaceholder} value={baseBranch} onChange={(event) => setBaseBranch(event.target.value)} />
       {error ? <Alert tone="warning" title="Check the project" text={error} /> : null}
       {mutationError ? <HubErrorAlert error={mutationError} /> : null}
-      <Button tone="primary" disabled={pending} onClick={onSubmit}>{pending ? "Creating…" : "Create project"}</Button>
-    </div>
+      <div className="settings-actions">
+        <Button type="submit" tone="primary" disabled={pending}>{pending ? "Creating…" : "Create project"}</Button>
+        {onCancel ? <Button tone="ghost" onClick={onCancel}>Cancel</Button> : null}
+      </div>
+    </form>
   );
 }

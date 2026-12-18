@@ -451,7 +451,7 @@ a.brand-wordmark:hover {
   color: var(--ink-muted);
 }
 
-@media (max-width: var(--size-1080)) {
+@media (max-width: 1080px) {
   .brand-header {
     padding: var(--size-32) var(--size-32);
   }

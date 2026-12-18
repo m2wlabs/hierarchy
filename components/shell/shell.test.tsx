@@ -99,7 +99,8 @@ describe("LeftSidebar", () => {
     expect(screen.getByText("Memory")).toBeInTheDocument();
     expect(screen.getByText("Audit Log")).toBeInTheDocument();
     expect(screen.queryByText("Overview")).not.toBeInTheDocument();
-    expect(screen.getByText("Group Chat")).toBeInTheDocument();
+    expect(screen.queryByText("Group Chat")).not.toBeInTheDocument();
+    expect(screen.getByText("New chat")).toBeInTheDocument();
     expect(screen.getByText("Settings")).toBeInTheDocument();
   });
 
@@ -111,13 +112,138 @@ describe("LeftSidebar", () => {
     );
 
     const projectButton = await screen.findByRole("button", { name: "Demo Project" });
-    expect(screen.getByText("Group Chat")).toBeInTheDocument();
+    expect(screen.getByText("New chat")).toBeInTheDocument();
 
     fireEvent.click(projectButton);
-    expect(screen.queryByText("Group Chat")).not.toBeInTheDocument();
+    expect(screen.queryByText("New chat")).not.toBeInTheDocument();
 
     fireEvent.click(projectButton);
-    expect(screen.getByText("Group Chat")).toBeInTheDocument();
+    expect(screen.getByText("New chat")).toBeInTheDocument();
+  });
+
+  it("shows hover preview, chat 3-dots menu actions (rename, archive, delete), and portaled project menu", async () => {
+    let projectsList = [PROJECT];
+    let convList = [
+      {
+        id: "c1",
+        project_id: "p1",
+        title: "Casual Greeting",
+        kind: "group_chat",
+        task_id: null,
+        status: "active",
+        created_at: 1,
+        updated_at: Date.now(),
+      },
+      {
+        id: "c2",
+        project_id: "p1",
+        title: "Optimizing AI Workflow",
+        kind: "group_chat",
+        task_id: null,
+        status: "active",
+        created_at: 2,
+        updated_at: Date.now(),
+      },
+    ];
+    invokeMock.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "settings_get") return null;
+      if (command === "settings_set") return null;
+      if (command === "workspace_list") return [WORKSPACE];
+      if (command === "project_list") return projectsList;
+      if (command === "conversation_list") return convList;
+      if (command === "conversation_rename") {
+        convList = convList.map((item) =>
+          item.id === args?.conversationId ? { ...item, title: String(args?.title ?? item.title) } : item,
+        );
+        return convList.find((item) => item.id === args?.conversationId) ?? null;
+      }
+      if (command === "conversation_archive") {
+        convList = convList.filter((item) => item.id !== args?.conversationId);
+        return null;
+      }
+      if (command === "conversation_delete") {
+        convList = convList.filter((item) => item.id !== args?.conversationId);
+        return null;
+      }
+      if (command === "project_delete") {
+        projectsList = projectsList.filter((item) => item.id !== args?.projectId);
+        return null;
+      }
+      if (command === "audit_list") return { records: [], total: 0 };
+      return null;
+    });
+
+    const { container } = render(
+      <HubProvider available>
+        <LeftSidebar activePage="chat" />
+      </HubProvider>,
+    );
+
+    const rowLabel = await screen.findByText("Casual Greeting");
+    const row = rowLabel.closest(".session-row") as HTMLElement;
+    fireEvent.mouseEnter(row);
+    expect(screen.getByRole("tooltip")).toHaveTextContent("Casual Greeting");
+    expect(screen.getByRole("tooltip")).toHaveTextContent("Demo Project");
+    fireEvent.mouseLeave(row);
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+
+    // Open the 3-dots chat menu and verify all grouped items are portaled to document.body.
+    fireEvent.click(screen.getByRole("button", { name: "Conversation actions for Casual Greeting" }));
+    const chatMenu = screen.getByRole("menu", { name: "Conversation actions" });
+    expect(chatMenu).toBeInTheDocument();
+    expect(container.querySelector(".sidebar-left")?.contains(chatMenu)).toBe(false);
+    expect(screen.getByRole("menuitem", { name: "Rename" })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: "Pin This Conversation" })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: "Pin Entire Project" })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: "Mark Unread" })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: "Copy" })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: "Fork" })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: "Split" })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: "Archive" })).toBeInTheDocument();
+
+    // Rename inline via chat menu.
+    fireEvent.click(screen.getByRole("menuitem", { name: "Rename" }));
+    const renameInput = screen.getByLabelText("Rename conversation");
+    fireEvent.change(renameInput, { target: { value: "Release Prep" } });
+    fireEvent.submit(renameInput.closest("form") as HTMLFormElement);
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("conversation_rename", {
+        conversationId: "c1",
+        title: "Release Prep",
+      }),
+    );
+    expect(await screen.findByText("Release Prep")).toBeInTheDocument();
+
+    // Archive via hover icon button.
+    fireEvent.click(screen.getByRole("button", { name: "Archive Optimizing AI Workflow" }));
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("conversation_archive", { conversationId: "c2" }),
+    );
+    await waitFor(() => expect(screen.queryByText("Optimizing AI Workflow")).not.toBeInTheDocument());
+
+    // Delete via 3-dots chat menu.
+    fireEvent.click(screen.getByRole("button", { name: "Conversation actions for Release Prep" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Delete" }));
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("conversation_delete", { conversationId: "c1" }),
+    );
+    await waitFor(() => expect(screen.queryByText("Release Prep")).not.toBeInTheDocument());
+
+    // Open 3-dots project menu: portaled to document.body and Delete Project enabled.
+    const dotsBtn = screen.getByRole("button", { name: "Project actions for Demo Project" });
+    fireEvent.click(dotsBtn);
+    const menu = screen.getByRole("menu", { name: "Project actions" });
+    expect(menu).toBeInTheDocument();
+    expect(container.querySelector(".sidebar-left")?.contains(menu)).toBe(false);
+
+    const deleteItem = screen.getByRole("menuitem", { name: "Delete Project" });
+    expect(deleteItem).not.toBeDisabled();
+    fireEvent.click(deleteItem);
+
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("project_delete", { projectId: "p1" }),
+    );
+    await waitFor(() => expect(screen.getByText("No projects yet")).toBeInTheDocument());
   });
 });
 
@@ -303,5 +429,155 @@ describe("Dashboard right pane fullscreen and drag resize", () => {
 
     fireEvent.doubleClick(handle);
     expect(appScreen.style.getPropertyValue("--right-slot-w")).toBe("261px");
+  });
+
+  it("adds a second project after one is already connected and keeps it selected", async () => {
+    const secondProject = {
+      ...PROJECT,
+      id: "p2",
+      name: "Hierarchy",
+      repo_path: "C:/Users/tedy/Desktop/Hierarchy",
+    };
+    let projectsList = [PROJECT];
+
+    invokeMock.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "settings_get") return null;
+      if (command === "settings_set") return null;
+      if (command === "workspace_list") return [WORKSPACE];
+      if (command === "project_list") return projectsList;
+      if (command === "workspace_pick_folder") return "C:\\Users\\tedy\\Desktop\\Hierarchy";
+      if (command === "project_create") {
+        projectsList = [PROJECT, secondProject];
+        return secondProject;
+      }
+      if (command === "git_repo_branches") {
+        return { current: "main", branches: ["main"] };
+      }
+      if (command === "conversation_list") return [];
+      if (command === "audit_list") return { records: [], total: 0 };
+      if (command === "task_list") return [];
+      if (command === "escalation_list") return [];
+      if (command === "review_queue") return [];
+      if (command === "agent_list") return [];
+      if (command === "mcp_status") return { running: true, port: 1234, url: "http://127.0.0.1:1234", error: null };
+      if (command === "git_repo_status") {
+        return {
+          branch: "main",
+          upstream: "origin/main",
+          repo_path: String(args?.projectId === "p2" ? secondProject.repo_path : PROJECT.repo_path),
+          scope: "uncommitted",
+          clean: true,
+          total_additions: 0,
+          total_deletions: 0,
+          files: [],
+        };
+      }
+      return null;
+    });
+
+    render(
+      <HubProvider available>
+        <DashboardPage />
+      </HubProvider>,
+    );
+
+    await waitFor(() => expect(screen.getAllByText("Demo Project").length).toBeGreaterThan(0));
+
+    fireEvent.click(screen.getByRole("button", { name: "New project" }));
+    expect(screen.getByRole("dialog", { name: "Create project" })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Choose folder" }));
+    await waitFor(() =>
+      expect(screen.getByPlaceholderText("My project")).toHaveValue("Hierarchy"),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Create project" }));
+
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("project_create", {
+        workspaceId: "w1",
+        name: "Hierarchy",
+        repoPath: "C:\\Users\\tedy\\Desktop\\Hierarchy",
+        baseBranch: null,
+      }),
+    );
+
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Create project" })).not.toBeInTheDocument());
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Hierarchy", pressed: true })).toBeInTheDocument(),
+    );
+  });
+
+  it("renders a collapse toggle at the left end of the inner chat breadcrumb", async () => {
+    const { container } = render(
+      <HubProvider available>
+        <DashboardPage initialPage="chat" />
+      </HubProvider>,
+    );
+
+    const toggle = await screen.findByRole("button", { name: "Collapse session sidebar" });
+    const identity = container.querySelector(".session-bar__identity");
+    expect(identity?.firstElementChild).toBe(toggle);
+    expect(container.querySelector(".session-inner-sidebar-slot")).toHaveAttribute("data-open", "true");
+
+    fireEvent.click(toggle);
+    expect(container.querySelector(".session-inner-sidebar-slot")).toHaveAttribute("data-open", "false");
+    expect(screen.getByRole("button", { name: "Expand session sidebar" })).toHaveAttribute("aria-pressed", "false");
+
+    fireEvent.click(screen.getByRole("button", { name: "Expand session sidebar" }));
+    expect(container.querySelector(".session-inner-sidebar-slot")).toHaveAttribute("data-open", "true");
+  });
+
+  it("leaves the chat view when deleting the last conversation and lets the user start a new chat", async () => {
+    let convList = [
+      {
+        id: "c1",
+        project_id: "p1",
+        title: "Casual Greeting",
+        kind: "group_chat",
+        task_id: null,
+        status: "active",
+        created_at: 1,
+        updated_at: Date.now(),
+      },
+    ];
+    invokeMock.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "settings_get") return null;
+      if (command === "settings_set") return null;
+      if (command === "workspace_list") return [WORKSPACE];
+      if (command === "project_list") return [PROJECT];
+      if (command === "conversation_list") return convList;
+      if (command === "conversation_messages") return [];
+      if (command === "conversation_delete") {
+        convList = convList.filter((item) => item.id !== args?.conversationId);
+        return null;
+      }
+      if (command === "git_repo_branches") return { current: "main", branches: ["main"] };
+      if (command === "audit_list") return { records: [], total: 0 };
+      if (command === "task_list") return [];
+      if (command === "hooks_list") return [];
+      if (command === "agent_list") return [];
+      if (command === "escalation_list") return [];
+      if (command === "review_queue") return [];
+      return null;
+    });
+
+    render(
+      <HubProvider available>
+        <DashboardPage initialPage="chat" />
+      </HubProvider>,
+    );
+
+    expect(await screen.findByRole("button", { name: "Conversation actions for Casual Greeting" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Conversation actions for Casual Greeting" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Delete" }));
+
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("conversation_delete", { conversationId: "c1" }),
+    );
+    await waitFor(() => expect(screen.getByLabelText("Conversation prompt")).toBeInTheDocument());
+    expect(screen.queryByText("Casual Greeting")).not.toBeInTheDocument();
+    expect(screen.queryByText("Group Chat")).not.toBeInTheDocument();
+    expect(screen.getByText("New chat")).toBeInTheDocument();
   });
 });

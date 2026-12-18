@@ -147,7 +147,7 @@ export default function SideQuestionPane({ selectedTaskId }: { selectedTaskId: s
     setNotice(null);
     try {
       await hub.chatSideQuestionPromote(conversationId, lastAgentMessage.id);
-      setNotice("Answer promoted to Group Chat.");
+      setNotice("Answer promoted to Chat.");
     } catch (caught) {
       setError(HubError.from(caught));
     } finally {
@@ -207,14 +207,15 @@ export default function SideQuestionPane({ selectedTaskId }: { selectedTaskId: s
             title="No side questions yet"
             text={
               modelLabels.length
-                ? "Ask a private side question without changing the Group Chat."
+                ? "Ask a private side question without changing the Chat."
                 : "Connect an AI provider in Settings to start a side question."
             }
           />
         ) : (
           <div className="session-chat-messages" aria-label="Side question transcript">
-            {messages.map((message) =>
-              message.sender_kind === "human" ? (
+            {messages
+              .filter((message) => message.sender_kind === "human")
+              .map((message) => (
                 <ChatMessage
                   key={message.id}
                   role="human"
@@ -223,33 +224,98 @@ export default function SideQuestionPane({ selectedTaskId }: { selectedTaskId: s
                 >
                   {message.body}
                 </ChatMessage>
-              ) : (
+              ))}
+            {(() => {
+              const agentMessages = messages.filter((message) => message.sender_kind !== "human");
+              if (agentMessages.length === 0 && !streaming) return null;
+              type SideAgentWidget = {
+                key: string;
+                agentId: string | null;
+                name: string;
+                roleLabel: string;
+                latestTime: string;
+                latestText: string;
+                replies: { time: string; text: string }[];
+                steps: { icon?: "terminal-2" | "clock"; label: string; time?: string }[];
+                workflow: string;
+                workflowStatus: { label: string; tone: "approved" | "in-progress" };
+              };
+              const list: SideAgentWidget[] = [];
+              for (const message of agentMessages) {
+                const timeLabel = messageTime(message.created_at);
+                let widget =
+                  list.find((w) => message.sender_id && w.agentId === message.sender_id) ??
+                  list.find((w) => w.name.toLowerCase() === message.sender_name.toLowerCase()) ??
+                  null;
+                if (!widget) {
+                  widget = {
+                    key: message.sender_id ?? message.sender_name.toLowerCase(),
+                    agentId: message.sender_id ?? null,
+                    name: message.sender_name,
+                    roleLabel: message.sender_tier ?? message.sender_kind,
+                    latestTime: timeLabel,
+                    latestText: message.body,
+                    replies: [],
+                    steps: [],
+                    workflow: message.model_used ?? "Side question reply",
+                    workflowStatus: { label: "Passed", tone: "approved" },
+                  };
+                  list.push(widget);
+                }
+                widget.latestTime = timeLabel;
+                widget.latestText = message.body;
+                widget.replies.push({ time: timeLabel, text: message.body });
+                widget.workflow = message.model_used ?? "Side question reply";
+                widget.workflowStatus = { label: "Passed", tone: "approved" };
+                if (message.model_used) {
+                  widget.steps.push({
+                    icon: "terminal-2",
+                    label: `Model ${message.model_used}`,
+                    time: timeLabel,
+                  });
+                }
+              }
+              if (streaming) {
+                let target = list[list.length - 1] ?? null;
+                if (!target) {
+                  target = {
+                    key: "side-agent-live",
+                    agentId: null,
+                    name: selectedModel ? "Agent" : "Assistant",
+                    roleLabel: "Leader",
+                    latestTime: "now",
+                    latestText: streaming,
+                    replies: [],
+                    steps: [],
+                    workflow: "Streaming response",
+                    workflowStatus: { label: "Streaming", tone: "in-progress" },
+                  };
+                  list.push(target);
+                }
+                target.latestTime = "now";
+                target.latestText = streaming;
+                target.replies.push({ time: "now", text: streaming });
+                target.workflow = "Streaming response";
+                target.workflowStatus = { label: "Streaming", tone: "in-progress" };
+                target.steps.push({ icon: "clock", label: "Streaming live response", time: "now" });
+              }
+              return list.map((widget) => (
                 <ChatMessage
-                  key={message.id}
+                  key={widget.key}
                   role="agent"
-                  name={message.sender_name}
-                  roleLabel={message.sender_tier ?? message.sender_kind}
-                  time={messageTime(message.created_at)}
-                  chat={message.body}
+                  name={widget.name}
+                  roleLabel={widget.roleLabel}
+                  avatarTone="brand"
+                  time={widget.latestTime}
+                  chat={widget.latestText}
+                  replies={widget.replies}
+                  workflow={widget.workflow}
+                  workflowStatus={widget.workflowStatus}
                   defaultChatOpen
-                  steps={
-                    message.model_used
-                      ? [{ icon: "box", label: message.model_used }]
-                      : []
-                  }
+                  steps={widget.steps}
                 />
-              ),
-            )}
-            {streaming ? (
-              <ChatMessage
-                role="agent"
-                name={selectedModel ? "Agent" : "Assistant"}
-                roleLabel="streaming"
-                time="now"
-                chat={streaming}
-                defaultChatOpen
-              />
-            ) : null}
+              ));
+            })()}
           </div>
         )}
       </div>

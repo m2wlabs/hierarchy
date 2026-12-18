@@ -9,7 +9,7 @@ import EmptyState from "@/components/ui/EmptyState";
 import IconButton from "@/components/ui/IconButton";
 import Input from "@/components/ui/Input";
 import NavItem from "@/components/ui/NavItem";
-import ParticipantRow from "@/components/ui/ParticipantRow";
+import ScrollArea from "@/components/ui/ScrollArea";
 import Tabs from "@/components/ui/Tabs";
 import Tag from "@/components/ui/Tag";
 import { TablerIcon } from "@/components/ui/Icon";
@@ -52,6 +52,17 @@ function chatTime(ms: number): string {
   return new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
+function tierAvatarTone(tier: string | null | undefined): "brand" | "info" | "success" {
+  if (tier === "reviewer") return "info";
+  if (tier === "worker" || tier === "specialist") return "success";
+  return "brand";
+}
+
+function tierDisplayLabel(tier: string | null | undefined, fallback: string): string {
+  const raw = (tier || fallback || "agent").trim();
+  return raw.charAt(0).toUpperCase() + raw.slice(1);
+}
+
 export default function SessionWorkspace({
   page,
   onPage,
@@ -61,6 +72,7 @@ export default function SessionWorkspace({
   conversationId = null,
   onConversationCreated,
   externalChatError = null,
+  externalSending = false,
 }: {
   page: SessionSection;
   onPage: (page: SessionSection) => void;
@@ -70,6 +82,7 @@ export default function SessionWorkspace({
   conversationId?: string | null;
   onConversationCreated?: (conversationId: string) => void;
   externalChatError?: HubError | null;
+  externalSending?: boolean;
 }) {
   const { available } = useHub();
   const projectId = project.id;
@@ -86,16 +99,26 @@ export default function SessionWorkspace({
     conversations[0] ??
     null;
   const activeConversationRef = useRef<string | null>(null);
+  const chatScrollRef = useRef<HTMLDivElement | null>(null);
+  const prevExternalSendingRef = useRef(externalSending);
   const messagesQuery = useHubQuery(
     `conversationMessages:${activeConversation?.id ?? "none"}`,
     () => hub.conversationMessages(activeConversation?.id ?? ""),
     { enabled: available && Boolean(activeConversation?.id) },
   );
-  const [streamState, setStreamState] = useState<{ conversationId: string; text: string } | null>(null);
+  const [streamState, setStreamState] = useState<{
+    conversationId: string;
+    agentId: string | null;
+    text: string;
+  } | null>(null);
   const streamingText =
     streamState && streamState.conversationId === (activeConversation?.id ?? null)
       ? streamState.text
       : "";
+  const streamingAgentId =
+    streamState && streamState.conversationId === (activeConversation?.id ?? null)
+      ? streamState.agentId
+      : null;
   const [sendingMessage, setSendingMessage] = useState(false);
   const [chatError, setChatError] = useState<HubError | null>(null);
   const tasksQuery = useHubQuery(`tasks:${projectId}`, () => hub.taskList({ projectId }), { enabled: available });
@@ -110,6 +133,7 @@ export default function SessionWorkspace({
   const planQuery = useHubQuery(`plan:${planId ?? "none"}`, () => hub.planTree(planId ?? ""), { enabled: available && planId !== null });
   const vaultQuery = useHubQuery("vault", () => hub.vaultVerify(), { enabled: available && page === "Evidence" });
   const policyQuery = useHubQuery(`reviewPolicy:project:${projectId}`, () => hub.reviewPolicyGet("project", projectId), { enabled: available && page === "Law" });
+  const [innerSidebarOpen, setInnerSidebarOpen] = useState(true);
   const [search, setSearch] = useState("");
   const [taskFilterTab, setTaskFilterTab] = useState(0);
   const [selectedTask, setSelectedTask] = useState<string | null>(null);
@@ -139,20 +163,41 @@ export default function SessionWorkspace({
   }, [activeConversation?.id]);
 
   useEffect(() => {
+    if (prevExternalSendingRef.current && !externalSending) {
+      setStreamState(null);
+      conversationsQuery.refresh();
+      messagesQuery.refresh();
+    }
+    prevExternalSendingRef.current = externalSending;
+  }, [externalSending, conversationsQuery, messagesQuery]);
+
+  const messageCount = messagesQuery.data?.length ?? 0;
+  useEffect(() => {
+    if (page !== "Chat") return;
+    const region = chatScrollRef.current;
+    if (region) region.scrollTop = region.scrollHeight;
+  }, [page, messageCount, streamingText, sendingMessage, externalSending]);
+
+  useEffect(() => {
     if (!available || page !== "Chat") return;
     let disposed = false;
     let unlisten: (() => void) | null = null;
     void subscribe("chat.stream_delta", (event) => {
       if (disposed) return;
-      const data = event.data as { conversation_id?: string; delta?: string } | null;
+      const data = event.data as { conversation_id?: string; agent_id?: string; delta?: string } | null;
       if (!data || data.conversation_id !== activeConversationRef.current) return;
       const conversation = data.conversation_id;
+      const agentId = typeof data.agent_id === "string" ? data.agent_id : null;
       const delta = data.delta;
       if (typeof delta === "string") {
         setStreamState((previous) =>
           previous && previous.conversationId === conversation
-            ? { conversationId: conversation, text: previous.text + delta }
-            : { conversationId: conversation, text: delta },
+            ? {
+                conversationId: conversation,
+                agentId: agentId ?? previous.agentId,
+                text: previous.text + delta,
+              }
+            : { conversationId: conversation, agentId, text: delta },
         );
       }
     })
@@ -176,11 +221,7 @@ export default function SessionWorkspace({
     try {
       let targetId = activeConversation?.id ?? activeConversationRef.current;
       if (!targetId) {
-        const conversation = await hub.conversationCreate(
-          projectId,
-          "group_chat",
-          text.slice(0, 60) || "New Conversation",
-        );
+        const conversation = await hub.conversationCreate(projectId, "group_chat");
         targetId = conversation.id;
         activeConversationRef.current = targetId;
         onConversationCreated?.(targetId);
@@ -260,120 +301,273 @@ export default function SessionWorkspace({
     <div className="session-workspace">
       <SessionBar
         project={project.name}
-        session="Group Chat"
+        session={activeConversation?.title || "Chat"}
+        sidebarOpen={innerSidebarOpen}
+        onToggleSidebar={() => setInnerSidebarOpen((open) => !open)}
         paused={project.status === "paused"}
         onPause={() => void (project.status === "paused" ? resumeProject.run() : pauseProject.run())}
       />
       <SessionNavigationCompact value={page} onChange={onPage} />
       <div className="session-workspace__layout">
-        <nav className="session-inner-sidebar" aria-label="Session sections">
-          {SESSION_SECTIONS.map((item) => (
-            <NavItem
-              key={item}
-              icon={SECTION_ICONS[item]}
-              label={item}
-              active={page === item}
-              count={item === "Tasks" ? tasks.length : item === "Evidence" ? artifactsQuery.data?.length : item === "Hooks" ? hooks.length : item === "Law" ? sections.length : undefined}
-              onClick={() => onPage(item)}
-            />
-          ))}
-        </nav>
+        <div className="session-inner-sidebar-slot" data-open={innerSidebarOpen}>
+          <nav className="session-inner-sidebar" aria-label="Session sections" aria-hidden={!innerSidebarOpen}>
+            {SESSION_SECTIONS.map((item) => (
+              <NavItem
+                key={item}
+                icon={SECTION_ICONS[item]}
+                label={item}
+                active={page === item}
+                count={item === "Tasks" ? tasks.length : item === "Evidence" ? artifactsQuery.data?.length : item === "Hooks" ? hooks.length : item === "Law" ? sections.length : undefined}
+                onClick={() => onPage(item)}
+              />
+            ))}
+          </nav>
+        </div>
         <main className={`session-content session-content--${page.toLowerCase()}`}>
           {page === "Chat" ? (
-            <>
-              {blockedTasks.length || escalations.length ? (
-                <Alert
-                  tone="warning"
-                  title="Session attention"
-                  text={`${blockedTasks.length} blocked task(s) and ${escalations.length} open escalation(s) need attention.`}
-                />
-              ) : null}
-              <section className="session-chat-panel">
-                <header className="session-section-head">
-                  <div>
-                    <h2>{activeConversation?.title || "Group Chat"}</h2>
-                    <p>Every message is mirrored in this room. Use @name to target one agent.</p>
-                  </div>
-                  <Tag tone="neutral" className="session-section-head__tag">{agents.length} agents</Tag>
-                </header>
-                {agents.length ? (
-                  <>
-                    <div className="session-roster-heading"><span>AGENTS</span><span>{agents.length} IN SESSION</span></div>
-                    <div className="session-roster">
-                      {agents.map((agent) => (
-                        <ParticipantRow key={agent.id} initials={agent.name.slice(0, 2).toUpperCase()} name={agent.name} role={`${agent.tier} · ${agent.status}`} online={agent.status === "active"} />
-                      ))}
-                    </div>
-                  </>
-                ) : null}
-                {conversationsQuery.error ? (
-                  <HubErrorAlert error={conversationsQuery.error} onRetry={conversationsQuery.refresh} />
-                ) : null}
-                {messagesQuery.error ? (
-                  <HubErrorAlert error={messagesQuery.error} onRetry={messagesQuery.refresh} />
-                ) : null}
-                {chatError ? <HubErrorAlert error={chatError} /> : null}
-                {externalChatError ? <HubErrorAlert error={externalChatError} /> : null}
-                {messagesQuery.loading && !messagesQuery.data ? <LoadingLine label="Loading messages…" /> : null}
-                {(messagesQuery.data ?? []).length === 0 && !streamingText ? (
-                  <EmptyState
-                    icon="messages"
-                    title="No messages yet"
-                    text="Send a message to start the conversation with your agents."
-                  />
-                ) : (
-                  <div className="session-chat-messages" aria-label="Group chat messages">
-                    {(messagesQuery.data ?? []).map((message) => {
-                      const workflowRecord =
-                        message.workflow && typeof message.workflow === "object"
-                          ? (message.workflow as Record<string, unknown>)
-                          : null;
-                      const actionRequest = workflowRecord?.action_request === true;
-                      return message.sender_kind === "human" ? (
-                        <ChatMessage
-                          key={message.id}
-                          role="human"
-                          name={message.sender_name}
-                          time={chatTime(message.created_at)}
-                        >
-                          {message.body}
-                        </ChatMessage>
-                      ) : (
-                        <ChatMessage
-                          key={message.id}
-                          role="agent"
-                          name={message.sender_name}
-                          roleLabel={message.sender_tier ?? message.sender_kind}
-                          time={chatTime(message.created_at)}
-                          chat={message.body}
-                          defaultChatOpen
-                          workflow={actionRequest ? "Agent action request" : undefined}
-                          workflowStatus={actionRequest ? { label: "Request", tone: "in-progress" } : undefined}
-                          steps={message.model_used ? [{ icon: "box", label: message.model_used }] : []}
-                        />
-                      );
-                    })}
-                    {streamingText ? (
-                      <ChatMessage
-                        role="agent"
-                        name="Agent"
-                        roleLabel="streaming"
-                        time="now"
-                        chat={streamingText}
-                        defaultChatOpen
-                      />
-                    ) : null}
-                  </div>
-                )}
-                <div className="session-chat-composer">
-                  <ChatComposer
-                    placeholder="Message the room or @mention an agent…"
-                    disabled={!available || sendingMessage}
-                    onSend={(value) => void sendChatMessage(value)}
-                  />
+            <section className="session-chat-panel">
+              <header className="session-section-head">
+                <div>
+                  <h2>Agent activity</h2>
+                  <p>Open Chat or Workflow independently for each agent.</p>
                 </div>
-              </section>
-            </>
+                <Tag tone="neutral" className="session-section-head__tag">
+                  {activeConversation?.title || `${agents.length} agents`}
+                </Tag>
+              </header>
+              <ScrollArea className="session-chat-scroll" regionRef={chatScrollRef}>
+                <div className="session-chat-feed" aria-label="Chat messages">
+                  {conversationsQuery.error ? (
+                    <HubErrorAlert error={conversationsQuery.error} onRetry={conversationsQuery.refresh} />
+                  ) : null}
+                  {messagesQuery.error ? (
+                    <HubErrorAlert error={messagesQuery.error} onRetry={messagesQuery.refresh} />
+                  ) : null}
+                  {chatError ? <HubErrorAlert error={chatError} /> : null}
+                  {externalChatError ? <HubErrorAlert error={externalChatError} /> : null}
+                  {messagesQuery.loading && !messagesQuery.data ? (
+                    <LoadingLine label="Loading messages…" />
+                  ) : null}
+                  {(messagesQuery.data ?? []).length === 0 &&
+                  !streamingText &&
+                  !sendingMessage &&
+                  !externalSending ? (
+                    <EmptyState
+                      icon="messages"
+                      title="No messages yet"
+                      text="Send a message to start the conversation with your agents."
+                    />
+                  ) : (
+                    (() => {
+                      const allMessages = messagesQuery.data ?? [];
+                      const humanMessages = allMessages.filter((item) => item.sender_kind === "human");
+                      const agentMessages = allMessages.filter((item) => item.sender_kind !== "human");
+                      const isBusy = sendingMessage || externalSending;
+                      const activeStreamAgent =
+                        (streamingAgentId ? agents.find((a) => a.id === streamingAgentId) : null) ??
+                        agents.find((a) => a.status === "active" && a.tier === "leader") ??
+                        agents.find((a) => a.status === "active") ??
+                        null;
+                      const activeLeaderName = activeStreamAgent?.name ?? "Leader";
+
+                      type AgentWidget = {
+                        key: string;
+                        agentId: string | null;
+                        name: string;
+                        roleLabel: string;
+                        avatarTone: "brand" | "info" | "success";
+                        latestTime: string;
+                        latestText: string;
+                        replies: { time: string; text: string }[];
+                        steps: { icon?: "terminal-2" | "circle-check" | "clock"; label: string; time?: string; done?: boolean }[];
+                        attachments: { name: string; meta: string; icon?: "file-text" | "photo" | "file" }[];
+                        workflow: string;
+                        workflowStatus: { label: string; tone: "approved" | "in-progress" | "pending" };
+                      };
+
+                      const widgetList: AgentWidget[] = [];
+                      const findWidget = (senderId: string | null, senderName: string) => {
+                        const lowerName = senderName.trim().toLowerCase();
+                        return (
+                          widgetList.find((w) => senderId && w.agentId === senderId) ??
+                          widgetList.find((w) => w.name.trim().toLowerCase() === lowerName) ??
+                          null
+                        );
+                      };
+
+                      for (const message of agentMessages) {
+                        const timeLabel = chatTime(message.created_at);
+                        const workflowRecord =
+                          message.workflow && typeof message.workflow === "object"
+                            ? (message.workflow as Record<string, unknown>)
+                            : null;
+                        const actionRequest = workflowRecord?.action_request === true;
+                        let widget = findWidget(message.sender_id ?? null, message.sender_name);
+                        if (!widget) {
+                          widget = {
+                            key: message.sender_id ?? message.sender_name.trim().toLowerCase(),
+                            agentId: message.sender_id ?? null,
+                            name: message.sender_name,
+                            roleLabel: tierDisplayLabel(message.sender_tier, message.sender_kind),
+                            avatarTone: tierAvatarTone(message.sender_tier),
+                            latestTime: timeLabel,
+                            latestText: message.body,
+                            replies: [],
+                            steps: [],
+                            attachments: [],
+                            workflow: "Session turn",
+                            workflowStatus: { label: "Passed", tone: "approved" },
+                          };
+                          widgetList.push(widget);
+                        }
+
+                        widget.latestTime = timeLabel;
+                        widget.latestText = message.body;
+                        widget.replies.push({ time: timeLabel, text: message.body });
+                        widget.workflow = actionRequest
+                          ? "Agent action request"
+                          : message.model_used ?? "Session turn";
+                        widget.workflowStatus = actionRequest
+                          ? { label: "Request", tone: "in-progress" }
+                          : { label: "Passed", tone: "approved" };
+
+                        if (message.model_used) {
+                          widget.steps.push({
+                            icon: "terminal-2",
+                            label: `Model ${message.model_used}`,
+                            time: timeLabel,
+                          });
+                        }
+                        if (message.tokens_in > 0 || message.tokens_out > 0) {
+                          widget.steps.push({
+                            icon: "circle-check",
+                            label: `${message.tokens_in.toLocaleString()} in · ${message.tokens_out.toLocaleString()} out tokens`,
+                            time: timeLabel,
+                            done: true,
+                          });
+                        }
+                        for (const rawAtt of message.attachments ?? []) {
+                          if (!rawAtt || typeof rawAtt !== "object") continue;
+                          const rec = rawAtt as Record<string, unknown>;
+                          const attName = typeof rec.name === "string" ? rec.name : null;
+                          if (!attName || widget.attachments.some((a) => a.name === attName)) continue;
+                          widget.attachments.push({
+                            name: attName,
+                            meta: typeof rec.meta === "string" ? rec.meta : "Attachment",
+                            icon: /\.(png|jpg|jpeg|webp|gif|svg)$/i.test(attName) ? "photo" : "file-text",
+                          });
+                        }
+                      }
+
+                      if (streamingText || isBusy) {
+                        const targetAgentId = streamingAgentId ?? activeStreamAgent?.id ?? null;
+                        const targetTier = activeStreamAgent?.tier ?? "leader";
+                        let widget =
+                          findWidget(targetAgentId, activeLeaderName) ??
+                          (widgetList.length === 1 && !streamingAgentId ? widgetList[0] : null);
+                        if (!widget) {
+                          widget = {
+                            key: targetAgentId ?? activeLeaderName.trim().toLowerCase(),
+                            agentId: targetAgentId,
+                            name: activeLeaderName,
+                            roleLabel: tierDisplayLabel(targetTier, "leader"),
+                            avatarTone: tierAvatarTone(targetTier),
+                            latestTime: "now",
+                            latestText: streamingText || "Thinking…",
+                            replies: [],
+                            steps: [],
+                            attachments: [],
+                            workflow: streamingText ? "Streaming response" : "Contacting provider",
+                            workflowStatus: {
+                              label: streamingText ? "Streaming" : "Thinking",
+                              tone: "in-progress",
+                            },
+                          };
+                          widgetList.push(widget);
+                        }
+                        const liveText = streamingText || "Thinking…";
+                        widget.latestTime = "now";
+                        widget.latestText = liveText;
+                        widget.replies.push({ time: "now", text: liveText });
+                        widget.workflow = streamingText ? "Streaming response" : "Contacting provider";
+                        widget.workflowStatus = {
+                          label: streamingText ? "Streaming" : "Thinking",
+                          tone: "in-progress",
+                        };
+                        widget.steps.push({
+                          icon: "clock",
+                          label: streamingText ? "Streaming live response" : "Waiting for model response",
+                          time: "now",
+                        });
+                      }
+
+                      const sessionCount = Math.max(agents.length, widgetList.length);
+                      const latestWidgetKey =
+                        widgetList.length > 0 ? widgetList[widgetList.length - 1].key : null;
+
+                      return (
+                        <div className="session-chat-messages">
+                          {humanMessages.map((message) => (
+                            <ChatMessage
+                              key={message.id}
+                              role="human"
+                              name={message.sender_name}
+                              time={chatTime(message.created_at)}
+                            >
+                              {message.body}
+                            </ChatMessage>
+                          ))}
+                          {widgetList.length > 0 ? (
+                            <div className="session-chat-agent-group">
+                              <div className="session-roster-heading">
+                                <span>AGENTS</span>
+                                <span>{String(sessionCount).padStart(2, "0")} IN SESSION</span>
+                              </div>
+                              {widgetList.map((widget) => (
+                                <ChatMessage
+                                  key={widget.key}
+                                  role="agent"
+                                  name={widget.name}
+                                  roleLabel={widget.roleLabel}
+                                  avatarTone={widget.avatarTone}
+                                  time={widget.latestTime}
+                                  chat={widget.latestText}
+                                  replies={widget.replies}
+                                  defaultChatOpen={widget.key === latestWidgetKey}
+                                  workflow={widget.workflow}
+                                  workflowTaskRef={
+                                    activeConversation?.task_id
+                                      ? activeConversation.task_id.slice(0, 8)
+                                      : undefined
+                                  }
+                                  workflowStatus={widget.workflowStatus}
+                                  steps={widget.steps}
+                                  attachments={widget.attachments}
+                                />
+                              ))}
+                            </div>
+                          ) : null}
+                        </div>
+                      );
+                    })()
+                  )}
+                  {blockedTasks.length || escalations.length ? (
+                    <Alert
+                      tone="warning"
+                      title="Session attention"
+                      text={`${blockedTasks.length} blocked task(s) and ${escalations.length} open escalation(s) need attention.`}
+                    />
+                  ) : null}
+                </div>
+              </ScrollArea>
+              <div className="session-chat-composer">
+                <ChatComposer
+                  placeholder="Message the room or @mention an agent…"
+                  disabled={!available || sendingMessage || externalSending}
+                  onSend={(value) => void sendChatMessage(value)}
+                />
+              </div>
+            </section>
           ) : null}
 
           {page === "Tasks" ? (

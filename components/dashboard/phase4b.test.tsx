@@ -265,7 +265,7 @@ describe("Track B live conversations", () => {
       expect(invokeMock).toHaveBeenCalledWith("conversation_create", {
         projectId: "p1",
         kind: "group_chat",
-        title: "Build the canvas",
+        title: null,
         taskId: null,
       }),
     );
@@ -319,6 +319,53 @@ describe("Track B live conversations", () => {
       }),
     );
     expect(await screen.findByText("Agent reply")).toBeInTheDocument();
+  });
+
+  it("renders a single chat widget per agent even across multiple replies", async () => {
+    handlers.conversation_messages = () => [
+      message({ id: "msg-h1", body: "First question" }),
+      message({
+        id: "msg-a1",
+        sender_kind: "agent",
+        sender_id: "ag-leader",
+        sender_name: "Opus",
+        sender_tier: "leader",
+        model_used: "subq:subq-savant-1.4",
+        body: "First leader answer",
+      }),
+      message({ id: "msg-h2", body: "Follow-up question" }),
+      message({
+        id: "msg-a2",
+        sender_kind: "agent",
+        sender_id: "ag-leader",
+        sender_name: "Opus",
+        sender_tier: "leader",
+        model_used: "subq:subq-savant-1.4",
+        body: "Second leader answer",
+      }),
+      message({
+        id: "msg-a3",
+        sender_kind: "agent",
+        sender_id: "ag-rev",
+        sender_name: "Sonnet",
+        sender_tier: "reviewer",
+        body: "Reviewer check passed",
+      }),
+    ];
+
+    const { container } = renderWithHub(<DashboardPage initialPage="chat" />);
+
+    expect(await screen.findByText("First question")).toBeInTheDocument();
+    expect(screen.getByText("Follow-up question")).toBeInTheDocument();
+
+    // Two distinct agents (Opus and Sonnet) -> exactly 2 agent widgets, never duplicated per reply.
+    const agentWidgets = container.querySelectorAll(".h-agent-message");
+    expect(agentWidgets).toHaveLength(2);
+
+    // Expanding Opus's single chat drawer displays both chronological replies inside it.
+    fireEvent.click(screen.getByText("Opus").closest("button") as HTMLButtonElement);
+    expect(screen.getByText("First leader answer")).toBeInTheDocument();
+    expect(screen.getByText("Second leader answer")).toBeInTheDocument();
   });
 });
 
@@ -449,7 +496,7 @@ describe("SideQuestionPane", () => {
         messageId: "sq-reply",
       }),
     );
-    expect(await screen.findByText("Answer promoted to Group Chat.")).toBeInTheDocument();
+    expect(await screen.findByText("Answer promoted to Chat.")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Clear side question" }));
     expect(await screen.findByText("No side questions yet")).toBeInTheDocument();
