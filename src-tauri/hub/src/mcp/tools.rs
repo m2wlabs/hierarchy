@@ -877,6 +877,16 @@ fn dispatch(hub: &Hub, authed: &AuthedAgent, tool: &str, args: Value) -> HubResu
                 "validation_findings": validation_findings,
                 "guidance": guidance,
                 "escalations": open_escalations,
+                "canvas_guidance": {
+                    "read_only": actor.tier != Some(crate::tier::Tier::Leader) && !actor.is_human(),
+                    "leader_playbook": [
+                        "Workers are read-only on the System Canvas; Leaders own the Live Codebase Map.",
+                        "After a merge, call canvas_get_unmapped and organize real file nodes with canvas_upsert_nodes and canvas_upsert_edges.",
+                        "Call canvas_check_drift before advancing a phase; unmapped files and architecture drift hard-block progress.",
+                        "Once the Architecture Plan is locked, use canvas_propose_change_order instead of direct blueprint edits.",
+                        "Use canvas_trace_path to inspect downstream hops, upstream callers, cycles and hotspots."
+                    ]
+                },
             }))
         }
         "claim_task" => {
@@ -1550,7 +1560,7 @@ impl ServerHandler for HierarchyMcp {
                 env!("CARGO_PKG_VERSION"),
             ))
             .with_instructions(
-                "Hierarchy Hub MCP server. Send Authorization: Bearer <agent token> issued in the Hierarchy desktop app. Tools wrap the same governed services as the app: every mutation is audited with actor_type='agent'.",
+                "Hierarchy Hub MCP server. Send Authorization: Bearer <agent token> issued in the Hierarchy desktop app. Tools wrap the same governed services as the app: every mutation is audited with actor_type='agent'. Leaders own the Live Codebase Map via the canvas_* tools; Workers are read-only. Unmapped merged files and architecture drift hard-block phase advancement. Locked blueprints change only through human-approved Change Orders.",
             )
     }
 
