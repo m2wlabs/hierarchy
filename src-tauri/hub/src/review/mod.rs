@@ -15,7 +15,15 @@ use crate::state::{EventInput, TaskEvent, TaskState};
 use crate::task::Task;
 use crate::task::repo as task_repo;
 
-/// Tasks waiting for a reviewer.
+pub mod policy;
+
+pub use policy::{
+    ReviewLease, ReviewLeaseGrant, ReviewPolicy, ReviewRequest, ReviewScope, claim_review,
+    human_decide, on_validation_passed, pin_reviewer, reassign_review, release_review,
+    review_queue_for_actor,
+};
+
+/// Tasks waiting for a reviewer (unfiltered; the UI queue).
 pub fn review_queue(hub: &Hub, plan: Option<PlanVersionId>) -> HubResult<Vec<Task>> {
     hub.db().read(|conn| match plan {
         Some(plan) => Ok(task_repo::list_by_plan(conn, plan)?
@@ -65,7 +73,7 @@ pub fn post_review(
             .map(|record| (record.id.to_string(), record.checksum_sha256))
             .collect())
     })?;
-    let latest_set: BTreeSet<(String, String)> = latest.into_iter().collect();
+    let latest_set: BTreeSet<(String, String)> = latest.iter().cloned().collect();
     let inspected_set: BTreeSet<(String, String)> = inspected
         .iter()
         .map(|(id, checksum)| (id.to_string(), checksum.clone()))
@@ -75,6 +83,28 @@ pub fn post_review(
             task_id: task_id.to_string(),
         });
     }
+
+    // Policy-aware eligibility (tier, allowlist, pinned, capabilities, self,
+    // revoked, already-approved) and concurrent review lease protection.
+    hub.db()
+        .read(|conn| policy::ensure_post_review_eligible_in_conn(conn, &task, reviewer))?;
+
+    let (policy_snapshot, evidence_ids_json, hook_run_ids_json) = hub.db().read(|conn| {
+        let policy = policy::snapshot_policy_for_request(conn, task_id)?;
+        let snapshot =
+            serde_json::to_string(&policy).map_err(|err| HubError::internal(err.to_string()))?;
+        let evidence_ids: Vec<String> = latest.iter().map(|(id, _)| id.clone()).collect();
+        let mut stmt =
+            conn.prepare("SELECT id FROM hook_runs WHERE task_id = ?1 ORDER BY created_at, id")?;
+        let hook_ids = stmt
+            .query_map([task_id.to_string()], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok((
+            snapshot,
+            serde_json::to_string(&evidence_ids).unwrap_or_else(|_| "[]".into()),
+            serde_json::to_string(&hook_ids).unwrap_or_else(|_| "[]".into()),
+        ))
+    })?;
 
     let inspected_json = serde_json::to_string(
         &inspected
@@ -95,12 +125,26 @@ pub fn post_review(
         EventInput {
             review_feedback: feedback.map(str::to_string),
             inspected_json: Some(inspected_json),
+            review_policy_snapshot: Some(policy_snapshot),
+            review_evidence_ids_json: Some(evidence_ids_json),
+            review_hook_run_ids_json: Some(hook_run_ids_json),
             ..Default::default()
         },
     )?;
 
+    // Update the review request/lease state after the transition committed.
+    let now = hub.clock().now_ms();
+    hub.db().write(|tx| {
+        if result.task.state == TaskState::InReview {
+            policy::release_active_lease_in_tx(tx, task_id, "approved_partial", now)?;
+        } else {
+            policy::complete_request_in_tx(tx, task_id, now)?;
+        }
+        Ok(())
+    })?;
+
     let mut merge_outcome = None;
-    if approved && result.task.branch_name.is_some() {
+    if approved && result.task.state == TaskState::Approved && result.task.branch_name.is_some() {
         match merge::merge_approved_task(hub, task_id) {
             Ok(outcome) => merge_outcome = Some(outcome),
             Err(err) => {

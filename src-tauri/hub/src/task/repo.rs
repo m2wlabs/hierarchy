@@ -12,7 +12,8 @@ use crate::state::{TaskEvent, TaskState};
 const COLUMNS: &str = "id, phase_id, ordinal, title, description, state, version, \
     assigned_agent_id, rejection_count, block_reason, resume_to, merge_status, branch_name, \
     worktree_path, base_commit, head_commit, merge_commit, min_tier, required_capabilities_json, \
-    required_evidence_json, lock_keys_json, touches_paths_json, created_at, updated_at, merge_error";
+    required_evidence_json, lock_keys_json, touches_paths_json, created_at, updated_at, merge_error, \
+    excluded_agent_id";
 
 pub fn get(conn: &Connection, id: TaskId) -> HubResult<Option<Task>> {
     let sql = format!("SELECT {COLUMNS} FROM tasks WHERE id = ?1");
@@ -28,7 +29,7 @@ pub fn list_by_plan(conn: &Connection, plan: PlanVersionId) -> HubResult<Vec<Tas
                 t.merge_status, t.branch_name, t.worktree_path, t.base_commit, t.head_commit,
                 t.merge_commit, t.min_tier, t.required_capabilities_json,
                 t.required_evidence_json, t.lock_keys_json, t.touches_paths_json,
-                t.created_at, t.updated_at, t.merge_error
+                t.created_at, t.updated_at, t.merge_error, t.excluded_agent_id
          FROM tasks t
          JOIN phases ph ON ph.id = t.phase_id
          JOIN stages s ON s.id = ph.stage_id
@@ -267,7 +268,7 @@ pub fn save(tx: &Transaction<'_>, task: &Task) -> HubResult<()> {
             state = ?2, version = ?3, assigned_agent_id = ?4, rejection_count = ?5,
             block_reason = ?6, resume_to = ?7, merge_status = ?8, branch_name = ?9,
             worktree_path = ?10, base_commit = ?11, head_commit = ?12, merge_commit = ?13,
-            updated_at = ?14, merge_error = ?15
+            updated_at = ?14, merge_error = ?15, excluded_agent_id = ?16
          WHERE id = ?1",
         params![
             task.id.to_string(),
@@ -285,6 +286,7 @@ pub fn save(tx: &Transaction<'_>, task: &Task) -> HubResult<()> {
             task.merge_commit,
             task.updated_at,
             task.merge_error,
+            task.excluded_agent_id.map(|id| id.to_string()),
         ],
     )?;
     Ok(())
@@ -323,6 +325,10 @@ fn task_from_row(row: &Row<'_>) -> rusqlite::Result<Task> {
         created_at: row.get(22)?,
         updated_at: row.get(23)?,
         merge_error: row.get(24)?,
+        excluded_agent_id: row
+            .get::<_, Option<String>>(25)?
+            .map(|raw| parse_uuid(raw, 25))
+            .transpose()?,
     })
 }
 
@@ -370,7 +376,7 @@ pub fn list_by_project(conn: &Connection, project_id: ProjectId) -> HubResult<Ve
                 t.merge_status, t.branch_name, t.worktree_path, t.base_commit, t.head_commit,
                 t.merge_commit, t.min_tier, t.required_capabilities_json,
                 t.required_evidence_json, t.lock_keys_json, t.touches_paths_json,
-                t.created_at, t.updated_at, t.merge_error
+                t.created_at, t.updated_at, t.merge_error, t.excluded_agent_id
          FROM tasks t
          JOIN phases ph ON ph.id = t.phase_id
          JOIN stages s ON s.id = ph.stage_id

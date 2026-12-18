@@ -19,6 +19,7 @@ pub fn run() {
             }
         }))
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             let hub = match boot::start(app) {
                 Ok(hub) => hub,
@@ -155,6 +156,28 @@ pub fn run() {
             commands::mcp::mcp_status,
             commands::mcp::mcp_start,
             commands::mcp::mcp_stop,
+            commands::phase3::hooks_list,
+            commands::phase3::hook_create,
+            commands::phase3::hook_update,
+            commands::phase3::hook_toggle,
+            commands::phase3::hook_rule_schema,
+            commands::phase3::hook_waive,
+            commands::phase3::hook_runs,
+            commands::phase3::validation_runs,
+            commands::phase3::review_policy_get,
+            commands::phase3::review_policy_set,
+            commands::phase3::review_policy_effective,
+            commands::phase3::review_reassign,
+            commands::phase3::review_pin,
+            commands::phase3::review_human_decide,
+            commands::phase3::review_requests_list,
+            commands::phase3::artifacts_list,
+            commands::phase3::evidence_artifact_read,
+            commands::phase3::vault_verify,
+            commands::phase3::evidence_export,
+            commands::phase3::project_pause,
+            commands::phase3::task_guidance,
+            commands::phase3::project_reveal,
         ])
         .run(tauri::generate_context!())
         .expect("error while building tauri application");

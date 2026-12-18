@@ -120,6 +120,12 @@ pub fn sweep(hub: &Hub, now: i64) -> HubResult<Vec<TaskId>> {
     // Expired locks are free resources again.
     hub.db()
         .write(|tx| crate::locks::purge_expired_in_tx(tx, now))?;
+    if let Err(err) = crate::escalation::sweep_escalations(hub, now) {
+        tracing::warn!(error = %err, "escalation sweep failed");
+    }
+    if let Err(err) = crate::review::policy::sweep_expired_review_leases(hub, now) {
+        tracing::warn!(error = %err, "review lease sweep failed");
+    }
     Ok(expired)
 }
 

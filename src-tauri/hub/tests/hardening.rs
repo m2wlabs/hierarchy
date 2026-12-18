@@ -179,6 +179,11 @@ fn task_draft(key: &str, depends_on: &[&str]) -> TaskDraft {
         required_evidence: vec![EvidenceRequirement {
             kind: EvidenceKind::Assertion,
             description: None,
+            command: None,
+            pattern: None,
+            min_count: None,
+            min_width: None,
+            min_height: None,
         }],
         lock_keys: vec![],
         touches_paths: vec![],
@@ -191,6 +196,7 @@ fn two_task_plan() -> PlanDraft {
         schema_version: 1,
         spec_hash: None,
         blueprint_hash: None,
+        hooks: vec![],
         stages: vec![StageDraft {
             name: "Stage".into(),
             description: None,
@@ -223,6 +229,11 @@ fn big_plan(total: usize) -> PlanDraft {
                     required_evidence: vec![EvidenceRequirement {
                         kind: EvidenceKind::Assertion,
                         description: None,
+                        command: None,
+                        pattern: None,
+                        min_count: None,
+                        min_width: None,
+                        min_height: None,
                     }],
                     lock_keys: vec![],
                     touches_paths: vec![],
@@ -242,6 +253,7 @@ fn big_plan(total: usize) -> PlanDraft {
         schema_version: 1,
         spec_hash: None,
         blueprint_hash: None,
+        hooks: vec![],
         stages: vec![StageDraft {
             name: "Big Stage".into(),
             description: None,
@@ -389,7 +401,7 @@ fn kill_mid_merge_is_recovered_exactly_once_after_restart() {
         task_a = task_by_title(&hub, "Task a");
         task_b = task_by_title(&hub, "Task b");
         let worker = seed_agent(&hub, Tier::Worker);
-        let reviewer = seed_agent(&hub, Tier::Reviewer);
+        let reviewer = seed_agent(&hub, Tier::Leader);
 
         drive_to_approved(&hub, task_a, &worker, &reviewer, &["a.txt".to_string()]);
         let approved = hub
@@ -586,7 +598,7 @@ fn ten_thousand_tasks_import_and_available_tasks_under_50ms_during_merge() {
 
     let plan_id = imported.plan_version_id;
     let worker = seed_agent(&hub, Tier::Worker);
-    let reviewer = seed_agent(&hub, Tier::Reviewer);
+    let reviewer = seed_agent(&hub, Tier::Leader);
     // One warm-up call before timed samples: first-touch page faults on a
     // freshly started test process are not query cost.
     assert_eq!(

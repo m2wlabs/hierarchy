@@ -378,3 +378,104 @@ fn evidence_and_reviews_are_append_only() {
         );
     }
 }
+
+// --- Phase 3 schema guards (P3) ---------------------------------------------
+
+#[test]
+fn phase3_tables_are_append_only_and_hooks_cannot_be_deleted() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = open_migrated(&dir);
+    let seeded = seed_plan(&db);
+    let task = seeded.task.clone();
+    db.write(|tx| {
+        tx.execute(
+            "INSERT INTO validation_runs (id, task_id, findings_json, outcome, created_at)
+             VALUES ('vr1', ?1, '[]', 'passed', 1)",
+            [&task],
+        )?;
+        tx.execute(
+            "INSERT INTO hooks (id, scope, boundary, rule_type, params_json, action, severity, source, created_at, updated_at)
+             VALUES ('h1', 'global', 'before_complete', 'secret_scan', '{}', 'block', 'critical', 'human', 1, 1)",
+            [],
+        )?;
+        tx.execute(
+            "INSERT INTO hook_runs (id, hook_id, hook_version, task_id, boundary, outcome, findings_json, created_at)
+             VALUES ('hr1', 'h1', 1, ?1, 'before_complete', 'pass', '[]', 1)",
+            [&task],
+        )?;
+        tx.execute(
+            "INSERT INTO policy_exceptions (id, hook_id, task_id, reason, created_by, created_at)
+             VALUES ('pe1', 'h1', ?1, 'legacy migration', 'local-owner', 1)",
+            [&task],
+        )?;
+        tx.execute(
+            "INSERT INTO evidence_artifacts (id, task_id, kind, sha256, size_bytes, mime, created_at)
+             VALUES ('ea1', ?1, 'log_output', 'sha', 3, 'text/plain', 1)",
+            [&task],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+
+    for sql in [
+        "UPDATE validation_runs SET outcome = 'failed' WHERE id = 'vr1'",
+        "DELETE FROM validation_runs WHERE id = 'vr1'",
+        "UPDATE hook_runs SET outcome = 'block' WHERE id = 'hr1'",
+        "DELETE FROM hook_runs WHERE id = 'hr1'",
+        "UPDATE policy_exceptions SET reason = 'changed' WHERE id = 'pe1'",
+        "DELETE FROM policy_exceptions WHERE id = 'pe1'",
+        "UPDATE evidence_artifacts SET mime = 'x' WHERE id = 'ea1'",
+        "DELETE FROM evidence_artifacts WHERE id = 'ea1'",
+        "DELETE FROM hooks WHERE id = 'h1'",
+    ] {
+        let result = db.write(|tx| {
+            tx.execute(sql, [])?;
+            Ok(())
+        });
+        assert!(result.is_err(), "expected schema guard to block: {sql}");
+    }
+
+    // Hooks can be updated (disable/version bump) and a waiver needs a reason.
+    db.write(|tx| {
+        tx.execute(
+            "UPDATE hooks SET enabled = 0, version = version + 1 WHERE id = 'h1'",
+            [],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    let blank = db.write(|tx| {
+        tx.execute(
+            "INSERT INTO policy_exceptions (id, hook_id, reason, created_by, created_at)
+             VALUES ('pe2', 'h1', '   ', 'local-owner', 1)",
+            [],
+        )?;
+        Ok(())
+    });
+    assert!(blank.is_err(), "empty waiver reason must be rejected");
+}
+
+#[test]
+fn locked_plan_hooks_are_immutable() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = open_migrated(&dir);
+    let seeded = seed_plan(&db);
+    // Draft plans can still change their hooks.
+    db.write(|tx| {
+        tx.execute(
+            "UPDATE plan_versions SET hooks_json = '[{\"rule_type\":\"secret_scan\"}]' WHERE id = ?1",
+            [&seeded.plan],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    lock_plan(&db, &seeded.plan);
+    let result = db.write(|tx| {
+        tx.execute(
+            "UPDATE plan_versions SET hooks_json = '[]' WHERE id = ?1",
+            [&seeded.plan],
+        )?;
+        Ok(())
+    });
+    assert!(result.is_err(), "hooks_json must be immutable once locked");
+}

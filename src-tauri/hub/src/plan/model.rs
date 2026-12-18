@@ -19,7 +19,32 @@ pub struct PlanDraft {
     pub spec_hash: Option<String>,
     #[serde(default)]
     pub blueprint_hash: Option<String>,
+    /// Declarative hooks shipped with the plan (immutable once locked).
+    #[serde(default)]
+    pub hooks: Vec<PlanHookDraft>,
     pub stages: Vec<StageDraft>,
+}
+
+/// A hook declared in the plan JSON. `scope` defaults to the whole plan.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlanHookDraft {
+    #[serde(default = "default_hook_scope")]
+    pub scope: String,
+    /// Required when `scope = "task"`: the task `key`.
+    #[serde(default)]
+    pub task_key: Option<String>,
+    pub boundary: String,
+    pub rule_type: String,
+    #[serde(default)]
+    pub params: serde_json::Value,
+    pub action: String,
+    #[serde(default)]
+    pub severity: Option<String>,
+}
+
+fn default_hook_scope() -> String {
+    "plan".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -76,6 +101,20 @@ pub struct EvidenceRequirement {
     pub kind: EvidenceKind,
     #[serde(default)]
     pub description: Option<String>,
+    /// Expected command (or prefix) for `test_output` / `command_result`.
+    #[serde(default)]
+    pub command: Option<String>,
+    /// Required substring/pattern for `test_output` / `log_output`.
+    #[serde(default)]
+    pub pattern: Option<String>,
+    /// Minimum count of distinct records (e.g. 2 distinct screenshots).
+    #[serde(default)]
+    pub min_count: Option<u32>,
+    /// Minimum screenshot dimensions.
+    #[serde(default)]
+    pub min_width: Option<u32>,
+    #[serde(default)]
+    pub min_height: Option<u32>,
 }
 
 /// Entry/exit criteria. Free text is display-only and forces a manual human

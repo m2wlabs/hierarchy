@@ -15,6 +15,7 @@ pub mod events;
 pub mod evidence;
 pub mod git;
 pub mod graph;
+pub mod hooks;
 pub mod ids;
 pub mod lease;
 pub mod locks;
@@ -100,6 +101,9 @@ impl Hub {
         &self.data_dir
     }
 }
+
+#[cfg(test)]
+mod perf_tests;
 
 #[cfg(test)]
 mod tests {

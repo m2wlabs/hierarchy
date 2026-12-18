@@ -106,6 +106,45 @@ struct PostEvidenceArgs {
     fencing_token: i64,
     kind: String,
     payload: Value,
+    artifact: Option<ArtifactArg>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct ArtifactArg {
+    filename: Option<String>,
+    mime: String,
+    data_base64: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct ReportHookViolationArgs {
+    task_id: String,
+    hook_id: Option<String>,
+    details: String,
+    severity: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct ClaimReviewArgs {
+    task_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct ReleaseReviewArgs {
+    task_id: String,
+    fencing_token: Option<i64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct ResolveEscalationArgs {
+    escalation_id: String,
+    action: String,
+    guidance: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct GetEscalationsArgs {
+    include_resolved: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -195,7 +234,7 @@ pub fn tool_definitions() -> Vec<Tool> {
         ),
         Tool::new(
             "post_evidence",
-            "Post one evidence record for a task the calling agent holds and run structural validation. Requires the current fencing token.",
+            "Post one evidence record for a task the calling agent holds and run the Phase 3 validation pipeline (structural, per-kind, anti-fake, hooks). Requires the current fencing token. Optional vault artifact (base64) for screenshots/logs.",
             schema_of::<PostEvidenceArgs>(),
         ),
         Tool::new(
@@ -205,13 +244,43 @@ pub fn tool_definitions() -> Vec<Tool> {
         ),
         Tool::new(
             "get_review_queue",
-            "List tasks waiting for review with their latest evidence ids and checksums.",
+            "List tasks waiting for review that the calling agent is eligible to review (policy tier, allowlist/pin, capabilities, independence, active review lease).",
             schema_of::<GetReviewQueueArgs>(),
         ),
         Tool::new(
             "post_review",
-            "Approve or reject a task in review. The reviewer must not be an author of any attempt and must inspect the exact latest evidence set.",
+            "Approve or reject a task in review. The reviewer must be eligible under the effective review policy, must not have worked any attempt on the task, and must inspect the exact latest evidence set.",
             schema_of::<PostReviewArgs>(),
+        ),
+        Tool::new(
+            "check_hooks",
+            "Dry-run the effective hooks for a task at every boundary (same engine as validation, no state change).",
+            schema_of::<TaskIdArgs>(),
+        ),
+        Tool::new(
+            "report_hook_violation",
+            "Self-report a hook violation on a task. Recorded and audited; a critical violation opens an escalation.",
+            schema_of::<ReportHookViolationArgs>(),
+        ),
+        Tool::new(
+            "claim_review",
+            "Claim a fenced review lease for a task in review that the calling agent is eligible to review.",
+            schema_of::<ClaimReviewArgs>(),
+        ),
+        Tool::new(
+            "release_review",
+            "Release the calling agent's review lease on a task.",
+            schema_of::<ReleaseReviewArgs>(),
+        ),
+        Tool::new(
+            "get_escalations",
+            "List open escalations visible to the calling agent (assigned leaders see theirs plus human-level ones).",
+            schema_of::<GetEscalationsArgs>(),
+        ),
+        Tool::new(
+            "resolve_escalation",
+            "Resolve an escalation as the assigned leader: send_back_with_guidance, reassign (excludes the failing agent), or request_human.",
+            schema_of::<ResolveEscalationArgs>(),
         ),
         Tool::new(
             "report_usage",
@@ -307,6 +376,7 @@ fn task_full(task: &Task) -> Value {
 }
 
 fn evidence_json(evidence: &evidence_store::Evidence) -> Value {
+    let redacted = evidence_store::redacted_payload_json(evidence);
     json!({
         "id": evidence.id.to_string(),
         "task_id": evidence.task_id.to_string(),
@@ -314,8 +384,8 @@ fn evidence_json(evidence: &evidence_store::Evidence) -> Value {
         "agent_id": evidence.agent_id,
         "kind": evidence.kind.as_str(),
         "checksum_sha256": evidence.checksum_sha256,
-        "payload": serde_json::from_str::<Value>(&evidence.payload_json)
-            .unwrap_or_else(|_| Value::String(evidence.payload_json.clone())),
+        "payload": serde_json::from_str::<Value>(&redacted)
+            .unwrap_or(Value::String(redacted)),
         "created_at": evidence.created_at,
     })
 }
@@ -341,14 +411,17 @@ fn load_task(hub: &Hub, task_id: TaskId) -> HubResult<Task> {
 }
 
 fn error_payload(err: &HubError) -> String {
-    json!({
-        "error": {
-            "code": err.code(),
-            "message": err.to_string(),
-            "retryable": err.retryable(),
-        }
-    })
-    .to_string()
+    let mut error = json!({
+        "code": err.code(),
+        "message": err.to_string(),
+        "retryable": err.retryable(),
+    });
+    if let Some(findings) = err.findings()
+        && let Value::Object(map) = &mut error
+    {
+        map.insert("findings".into(), findings);
+    }
+    json!({ "error": error }).to_string()
 }
 
 fn dispatch(hub: &Hub, authed: &AuthedAgent, tool: &str, args: Value) -> HubResult<Value> {
@@ -459,71 +532,109 @@ fn dispatch(hub: &Hub, authed: &AuthedAgent, tool: &str, args: Value) -> HubResu
             let args: TaskIdArgs = parse_args(args)?;
             let task_id = parse_task_id(&args.task_id)?;
             let task = load_task(hub, task_id)?;
-            let (dependencies, latest_diagnostics, evidence, rejection_feedback) =
-                hub.db().read(|conn| {
-                    let dependencies = task_repo::dependency_status(conn, task_id)?
-                        .into_iter()
-                        .map(|(id, state, merge)| {
-                            json!({
-                                "task_id": id.to_string(),
-                                "state": state.as_str(),
-                                "merge_status": merge.as_str(),
-                            })
+            let (
+                dependencies,
+                latest_diagnostics,
+                evidence,
+                rejection_feedback,
+                validation_findings,
+                guidance,
+                open_escalations,
+            ) = hub.db().read(|conn| {
+                let dependencies = task_repo::dependency_status(conn, task_id)?
+                    .into_iter()
+                    .map(|(id, state, merge)| {
+                        json!({
+                            "task_id": id.to_string(),
+                            "state": state.as_str(),
+                            "merge_status": merge.as_str(),
                         })
-                        .collect::<Vec<_>>();
+                    })
+                    .collect::<Vec<_>>();
 
-                    let latest_diagnostics: Option<Value> = conn
-                        .query_row(
-                            "SELECT attempt_no, agent_id, started_at, ended_at, end_reason,
+                let latest_diagnostics: Option<Value> = conn
+                    .query_row(
+                        "SELECT attempt_no, agent_id, started_at, ended_at, end_reason,
                                     base_commit, head_commit, diagnostic_json
                              FROM task_attempts WHERE task_id = ?1
                              ORDER BY attempt_no DESC LIMIT 1",
-                            [task_id.to_string()],
-                            |row| {
-                                Ok(json!({
-                                    "attempt_no": row.get::<_, i64>(0)?,
-                                    "agent_id": row.get::<_, Option<String>>(1)?,
-                                    "started_at": row.get::<_, i64>(2)?,
-                                    "ended_at": row.get::<_, Option<i64>>(3)?,
-                                    "end_reason": row.get::<_, Option<String>>(4)?,
-                                    "base_commit": row.get::<_, Option<String>>(5)?,
-                                    "head_commit": row.get::<_, Option<String>>(6)?,
-                                    "diagnostic": serde_json::from_str::<Value>(
-                                        &row.get::<_, String>(7)?,
-                                    )
-                                    .unwrap_or(Value::Null),
-                                }))
-                            },
-                        )
-                        .ok();
+                        [task_id.to_string()],
+                        |row| {
+                            Ok(json!({
+                                "attempt_no": row.get::<_, i64>(0)?,
+                                "agent_id": row.get::<_, Option<String>>(1)?,
+                                "started_at": row.get::<_, i64>(2)?,
+                                "ended_at": row.get::<_, Option<i64>>(3)?,
+                                "end_reason": row.get::<_, Option<String>>(4)?,
+                                "base_commit": row.get::<_, Option<String>>(5)?,
+                                "head_commit": row.get::<_, Option<String>>(6)?,
+                                "diagnostic": serde_json::from_str::<Value>(
+                                    &row.get::<_, String>(7)?,
+                                )
+                                .unwrap_or(Value::Null),
+                            }))
+                        },
+                    )
+                    .ok();
 
-                    let evidence = evidence_store::latest_for_task(conn, task_id)?
-                        .iter()
-                        .map(evidence_json)
-                        .collect::<Vec<_>>();
+                let evidence = evidence_store::latest_for_task(conn, task_id)?
+                    .iter()
+                    .map(evidence_json)
+                    .collect::<Vec<_>>();
 
-                    let mut stmt = conn.prepare(
-                        "SELECT reviewer_agent_id, feedback, created_at
+                let mut stmt = conn.prepare(
+                    "SELECT reviewer_agent_id, feedback, created_at
                          FROM reviews WHERE task_id = ?1 AND decision = 'rejected'
                          ORDER BY created_at DESC, id DESC LIMIT 5",
-                    )?;
-                    let rejection_feedback = stmt
-                        .query_map([task_id.to_string()], |row| {
-                            Ok(json!({
-                                "reviewer_agent_id": row.get::<_, Option<String>>(0)?,
-                                "feedback": row.get::<_, Option<String>>(1)?,
-                                "created_at": row.get::<_, i64>(2)?,
-                            }))
-                        })?
-                        .collect::<Result<Vec<_>, _>>()?;
+                )?;
+                let rejection_feedback = stmt
+                    .query_map([task_id.to_string()], |row| {
+                        Ok(json!({
+                            "reviewer_agent_id": row.get::<_, Option<String>>(0)?,
+                            "feedback": row.get::<_, Option<String>>(1)?,
+                            "created_at": row.get::<_, i64>(2)?,
+                        }))
+                    })?
+                    .collect::<Result<Vec<_>, _>>()?;
 
-                    Ok((
-                        dependencies,
-                        latest_diagnostics,
-                        evidence,
-                        rejection_feedback,
-                    ))
-                })?;
+                let validation_findings: Value =
+                    crate::evidence::validate::validation_run_in_conn(conn, task_id)?
+                        .map(|run| {
+                            json!({
+                                "outcome": run.outcome,
+                                "findings": serde_json::from_str::<Value>(&run.findings_json)
+                                    .unwrap_or_else(|_| json!([])),
+                                "created_at": run.created_at,
+                            })
+                        })
+                        .unwrap_or(Value::Null);
+                let guidance = crate::escalation::guidance_for_task(conn, task_id)?;
+                let open_escalations: Vec<Value> = crate::escalation::list(conn)?
+                    .into_iter()
+                    .filter(|escalation| {
+                        escalation.task_id == task_id && escalation.status == "open"
+                    })
+                    .map(|escalation| {
+                        json!({
+                            "id": escalation.id.to_string(),
+                            "level": escalation.level,
+                            "reason": escalation.reason,
+                            "leader_agent_id": escalation.leader_agent_id,
+                            "deadline_at": escalation.deadline_at,
+                        })
+                    })
+                    .collect();
+
+                Ok((
+                    dependencies,
+                    latest_diagnostics,
+                    evidence,
+                    rejection_feedback,
+                    validation_findings,
+                    guidance,
+                    open_escalations,
+                ))
+            })?;
             Ok(json!({
                 "task": task_full(&task),
                 "worktree_path": task.worktree_path,
@@ -534,6 +645,9 @@ fn dispatch(hub: &Hub, authed: &AuthedAgent, tool: &str, args: Value) -> HubResu
                 "rejection_feedback": rejection_feedback,
                 // Lessons are a Phase 2 stub: memory arrives in a later phase.
                 "lessons": [],
+                "validation_findings": validation_findings,
+                "guidance": guidance,
+                "escalations": open_escalations,
             }))
         }
         "claim_task" => {
@@ -624,13 +738,21 @@ fn dispatch(hub: &Hub, authed: &AuthedAgent, tool: &str, args: Value) -> HubResu
                 field: Some("kind".into()),
                 message: "kind must be test_output, file_diff, screenshot, command_result, log_output or assertion".into(),
             })?;
-            let evidence = evidence_store::post_evidence(
+            let artifact = args
+                .artifact
+                .map(|artifact| evidence_store::EvidenceArtifactInput {
+                    filename: artifact.filename,
+                    mime: artifact.mime,
+                    data_base64: artifact.data_base64,
+                });
+            let evidence = evidence_store::post_evidence_with_artifact(
                 hub,
                 task_id,
                 actor,
                 args.fencing_token,
                 kind,
                 args.payload,
+                artifact,
             )?;
             let task = load_task(hub, task_id)?;
             Ok(json!({
@@ -670,14 +792,17 @@ fn dispatch(hub: &Hub, authed: &AuthedAgent, tool: &str, args: Value) -> HubResu
                     )
                 })?;
             }
-            if let Some(error) = evidence_store::validate_and_apply(hub, task_id)? {
+            let outcome = crate::evidence::validate::validate_and_apply(hub, task_id)?;
+            if outcome.ran && !outcome.passed {
                 return Err(HubError::EvidenceInvalid {
                     task_id: task_id.to_string(),
-                    missing: error
+                    missing: outcome
                         .missing
                         .iter()
                         .map(|kind| kind.as_str().to_string())
                         .collect(),
+                    message: outcome.message(),
+                    findings: outcome.findings,
                 });
             }
             let task = load_task(hub, task_id)?;
@@ -689,15 +814,22 @@ fn dispatch(hub: &Hub, authed: &AuthedAgent, tool: &str, args: Value) -> HubResu
                 Some(raw) => Some(parse_plan_id(&raw)?),
                 None => None,
             };
-            let tasks = crate::review::review_queue(hub, plan)?;
+            let tasks = crate::review::review_queue_for_actor(hub, plan, actor)?;
             let mut queue = Vec::with_capacity(tasks.len());
             for task in tasks {
                 let evidence = hub
                     .db()
                     .read(|conn| evidence_store::latest_for_task(conn, task.id))?;
+                let review_lease = hub
+                    .db()
+                    .read(|conn| crate::review::policy::active_lease_in_conn(conn, task.id))?;
                 queue.push(json!({
                     "task": task_summary(&task),
                     "latest_evidence": evidence.iter().map(evidence_json).collect::<Vec<_>>(),
+                    "review_lease": review_lease.map(|lease| json!({
+                        "reviewer_agent_id": lease.reviewer_agent_id.to_string(),
+                        "expires_at": lease.expires_at,
+                    })),
                 }));
             }
             Ok(json!({ "queue": queue }))
@@ -732,6 +864,136 @@ fn dispatch(hub: &Hub, authed: &AuthedAgent, tool: &str, args: Value) -> HubResu
                     "message": merge.message,
                 })),
             }))
+        }
+        "check_hooks" => {
+            let args: TaskIdArgs = parse_args(args)?;
+            let task_id = parse_task_id(&args.task_id)?;
+            crate::evidence::validate::check_hooks_dry_run(hub, task_id)
+        }
+        "report_hook_violation" => {
+            let args: ReportHookViolationArgs = parse_args(args)?;
+            let task_id = parse_task_id(&args.task_id)?;
+            let task = load_task(hub, task_id)?;
+            let details = args.details.trim();
+            if details.is_empty() {
+                return Err(HubError::invalid_input("details must not be empty"));
+            }
+            if let Some(raw) = &args.hook_id {
+                let hook_id: crate::ids::HookId =
+                    raw.parse().map_err(|_| HubError::InvalidInput {
+                        field: Some("hook_id".into()),
+                        message: "not a valid hook id".into(),
+                    })?;
+                hub.db().read(|conn| {
+                    if crate::hooks::get_hook(conn, hook_id)?.is_none() {
+                        return Err(HubError::InvalidInput {
+                            field: Some("hook_id".into()),
+                            message: format!("hook not found: {hook_id}"),
+                        });
+                    }
+                    Ok(())
+                })?;
+            }
+            let now = hub.clock().now_ms();
+            hub.db().write(|tx| {
+                audit::append(
+                    tx,
+                    AuditEntry {
+                        actor_type: ActorType::Agent,
+                        actor_id: Some(authed.agent.id.to_string()),
+                        ..AuditEntry::new(now, ActorType::Agent, "hook.violation_reported", "task")
+                            .entity_id(task_id.to_string())
+                            .payload(json!({
+                                "hookId": args.hook_id,
+                                "details": details,
+                                "severity": args.severity.as_deref().unwrap_or("warning"),
+                            }))
+                    },
+                )?;
+                Ok(())
+            })?;
+            let critical = args
+                .severity
+                .as_deref()
+                .map(|value| value.eq_ignore_ascii_case("critical"))
+                .unwrap_or(false);
+            let escalation = if critical {
+                Some(crate::escalation::open_escalation(
+                    hub,
+                    task.id,
+                    "critical_hook_violation",
+                    None,
+                )?)
+            } else {
+                None
+            };
+            Ok(json!({
+                "recorded": true,
+                "task_id": task_id.to_string(),
+                "escalation_id": escalation.map(|e| e.id.to_string()),
+            }))
+        }
+        "claim_review" => {
+            let args: ClaimReviewArgs = parse_args(args)?;
+            let task_id = parse_task_id(&args.task_id)?;
+            let grant = crate::review::claim_review(hub, task_id, actor)?;
+            Ok(json!({
+                "lease_id": grant.lease_id.to_string(),
+                "request_id": grant.request_id.to_string(),
+                "task_id": grant.task_id.to_string(),
+                "reviewer_agent_id": grant.reviewer_agent_id.to_string(),
+                "fencing_token": grant.fencing_token,
+                "expires_at": grant.expires_at,
+            }))
+        }
+        "release_review" => {
+            let args: ReleaseReviewArgs = parse_args(args)?;
+            let task_id = parse_task_id(&args.task_id)?;
+            crate::review::release_review(hub, task_id, args.fencing_token, actor)?;
+            Ok(json!({ "released": true, "task_id": task_id.to_string() }))
+        }
+        "get_escalations" => {
+            let args: GetEscalationsArgs = parse_args(args)?;
+            let escalations = crate::escalation::list_for_actor(
+                hub,
+                actor,
+                args.include_resolved.unwrap_or(false),
+            )?;
+            Ok(json!({
+                "escalations": escalations
+                    .iter()
+                    .map(|escalation| json!({
+                        "id": escalation.id.to_string(),
+                        "task_id": escalation.task_id.to_string(),
+                        "level": escalation.level,
+                        "status": escalation.status,
+                        "reason": escalation.reason,
+                        "leader_agent_id": escalation.leader_agent_id,
+                        "deadline_at": escalation.deadline_at,
+                        "created_at": escalation.created_at,
+                        "resolved_at": escalation.resolved_at,
+                        "resolution": escalation.resolution,
+                    }))
+                    .collect::<Vec<_>>(),
+            }))
+        }
+        "resolve_escalation" => {
+            let args: ResolveEscalationArgs = parse_args(args)?;
+            let escalation_id: crate::ids::EscalationId =
+                args.escalation_id
+                    .parse()
+                    .map_err(|_| HubError::InvalidInput {
+                        field: Some("escalation_id".into()),
+                        message: "not a valid escalation id".into(),
+                    })?;
+            let task = crate::escalation::resolve_escalation(
+                hub,
+                escalation_id,
+                &args.action,
+                args.guidance.as_deref(),
+                actor,
+            )?;
+            Ok(json!({ "task": task_summary(&task) }))
         }
         "report_usage" => {
             let args: ReportUsageArgs = parse_args(args)?;

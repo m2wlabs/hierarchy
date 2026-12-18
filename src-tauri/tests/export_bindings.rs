@@ -12,6 +12,10 @@ use hierarchy_lib::commands::cost::{
     PriceRowDto, UsageInputDto, UsageOutcomeDto,
 };
 use hierarchy_lib::commands::mcp::McpStatusDto;
+use hierarchy_lib::commands::phase3::{
+    ArtifactContentDto, ArtifactDto, HookDto, HookInputDto, HookRunDto, InspectedEvidenceDto,
+    PolicyExceptionDto, ReviewPolicyDto, ReviewRequestDto, ValidationRunDto, VaultVerifyDto,
+};
 use hierarchy_lib::commands::plan::{
     AdvanceReportDto, ImportedPlanDto, PhaseTreeDto, PlanTreeDto, PlanVersionDto, StageTreeDto,
 };
@@ -64,4 +68,15 @@ fn export_bindings() {
     AgentDto::export_all(&cfg).unwrap();
     IssuedTokenDto::export_all(&cfg).unwrap();
     McpStatusDto::export_all(&cfg).unwrap();
+    HookDto::export_all(&cfg).unwrap();
+    HookInputDto::export_all(&cfg).unwrap();
+    HookRunDto::export_all(&cfg).unwrap();
+    PolicyExceptionDto::export_all(&cfg).unwrap();
+    ValidationRunDto::export_all(&cfg).unwrap();
+    ArtifactDto::export_all(&cfg).unwrap();
+    ArtifactContentDto::export_all(&cfg).unwrap();
+    VaultVerifyDto::export_all(&cfg).unwrap();
+    ReviewPolicyDto::export_all(&cfg).unwrap();
+    ReviewRequestDto::export_all(&cfg).unwrap();
+    InspectedEvidenceDto::export_all(&cfg).unwrap();
 }

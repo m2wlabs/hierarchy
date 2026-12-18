@@ -1,8 +1,9 @@
 //! Evidence records: append-only, checksummed proof that work was done.
 //!
 //! Corrections are new records; nothing is ever updated or deleted (also
-//! enforced by database triggers).
+//! enforced by database triggers). Large artifacts go to the encrypted vault.
 
+use base64::Engine as _;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -12,6 +13,7 @@ use crate::actor::Actor;
 use crate::audit::{self, AuditEntry};
 use crate::error::{HubError, HubResult};
 use crate::evidence::EvidenceKind;
+use crate::evidence::vault;
 use crate::ids::{AttemptId, EvidenceId, TaskId};
 use crate::state::{EventInput, TaskEvent};
 use crate::task::repo as task_repo;
@@ -34,11 +36,25 @@ pub struct Evidence {
 const COLUMNS: &str =
     "id, task_id, attempt_id, agent_id, kind, payload_json, checksum_sha256, created_at";
 
-/// Post an evidence record, then advance the task to `evidence_posted` and run
-/// the structural validator.
-///
-/// The fencing token is checked before anything is written, so a zombie agent
-/// cannot leave evidence behind.
+/// Optional artifact uploaded with an evidence record (base64-encoded).
+#[derive(Debug, Clone)]
+pub struct EvidenceArtifactInput {
+    pub filename: Option<String>,
+    pub mime: String,
+    pub data_base64: String,
+}
+
+fn setting_usize(hub: &Hub, key: &str, default: usize) -> usize {
+    match hub.db().read(|conn| {
+        crate::settings::get_in_conn(conn, crate::settings::Scope::Computer, None, key)
+    }) {
+        Ok(Some(Value::Number(number))) => number.as_u64().map(|v| v as usize).unwrap_or(default),
+        _ => default,
+    }
+}
+
+/// Post an evidence record (no artifact), then advance the task to
+/// `evidence_posted` and run the Phase 3 validation pipeline.
 pub fn post_evidence(
     hub: &Hub,
     task_id: TaskId,
@@ -46,6 +62,23 @@ pub fn post_evidence(
     fencing_token: i64,
     kind: EvidenceKind,
     payload: Value,
+) -> HubResult<Evidence> {
+    post_evidence_with_artifact(hub, task_id, actor, fencing_token, kind, payload, None)
+}
+
+/// Post evidence with an optional vault artifact upload.
+///
+/// The fencing token is checked before anything is written, so a zombie agent
+/// cannot leave evidence or a vault blob behind.
+#[allow(clippy::too_many_arguments)]
+pub fn post_evidence_with_artifact(
+    hub: &Hub,
+    task_id: TaskId,
+    actor: &Actor,
+    fencing_token: i64,
+    kind: EvidenceKind,
+    mut payload: Value,
+    artifact: Option<EvidenceArtifactInput>,
 ) -> HubResult<Evidence> {
     let task = hub
         .db()
@@ -57,6 +90,62 @@ pub fn post_evidence(
     hub.db().read(|conn| {
         crate::state::machine::ensure_agent_mutation(conn, &task, actor, Some(fencing_token), now)
     })?;
+
+    // Store the artifact in the encrypted vault before the DB transaction
+    // (idempotent, content-addressed; a crash leaves an orphan blob, never a
+    // dangling artifact row).
+    let stored_artifact = if let Some(artifact) = &artifact {
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(artifact.data_base64.trim())
+            .map_err(|_| HubError::InvalidInput {
+                field: Some("artifact".into()),
+                message: "artifact data is not valid base64".into(),
+            })?;
+        let kind_default = match kind {
+            EvidenceKind::Screenshot => 5 * 1024 * 1024,
+            EvidenceKind::LogOutput => 256 * 1024,
+            _ => 5 * 1024 * 1024,
+        };
+        let max = setting_usize(hub, "evidence.max_artifact_bytes", kind_default).min(kind_default);
+        if bytes.len() > max {
+            return Err(HubError::InvalidInput {
+                field: Some("artifact".into()),
+                message: format!(
+                    "artifact is {} bytes; the limit for {} is {max}",
+                    bytes.len(),
+                    kind.as_str()
+                ),
+            });
+        }
+        if bytes.is_empty() {
+            return Err(HubError::InvalidInput {
+                field: Some("artifact".into()),
+                message: "artifact is empty".into(),
+            });
+        }
+        let stored = vault::put(hub, &bytes)?;
+        Some((stored, artifact.mime.clone(), artifact.filename.clone()))
+    } else {
+        None
+    };
+
+    if let Some((stored, mime, filename)) = &stored_artifact {
+        let object = payload
+            .as_object_mut()
+            .ok_or_else(|| HubError::InvalidInput {
+                field: Some("payload".into()),
+                message: "payload must be a JSON object when uploading an artifact".into(),
+            })?;
+        object.insert(
+            "artifact".into(),
+            json!({
+                "sha256": stored.sha256,
+                "size_bytes": stored.size_bytes,
+                "mime": mime,
+                "filename": filename,
+            }),
+        );
+    }
 
     let payload_json = serde_json::to_string(&payload)
         .map_err(|err| HubError::internal(format!("cannot serialize evidence: {err}")))?;
@@ -70,8 +159,9 @@ pub fn post_evidence(
         });
     }
     let checksum = hex::encode(Sha256::digest(payload_json.as_bytes()));
+    let evidence_id = EvidenceId::new();
 
-    let evidence = hub.db().write(|tx| {
+    let (evidence, artifact_record) = hub.db().write(|tx| {
         let attempt_id = tx
             .query_row(
                 "SELECT id FROM task_attempts WHERE task_id = ?1 AND ended_at IS NULL
@@ -80,13 +170,12 @@ pub fn post_evidence(
                 |row| row.get::<_, String>(0),
             )
             .optional()?;
-        let id = EvidenceId::new();
         tx.execute(
             "INSERT INTO evidence
                 (id, task_id, attempt_id, agent_id, kind, payload_json, checksum_sha256, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
-                id.to_string(),
+                evidence_id.to_string(),
                 task_id.to_string(),
                 attempt_id,
                 actor.id_str(),
@@ -100,19 +189,70 @@ pub fn post_evidence(
             tx,
             AuditEntry::new(now, actor.kind.audit_type(), "evidence.posted", "task")
                 .entity_id(task_id.to_string())
-                .payload(json!({ "kind": kind.as_str(), "checksum": checksum })),
+                .payload(json!({
+                    "kind": kind.as_str(),
+                    "checksum": checksum,
+                    "evidenceId": evidence_id.to_string(),
+                })),
         )?;
-        Ok(Evidence {
-            id,
-            task_id,
-            attempt_id: attempt_id.and_then(|raw: String| raw.parse().ok()),
-            agent_id: actor.id_str().map(str::to_string),
-            kind,
-            payload_json,
-            checksum_sha256: checksum,
-            created_at: now,
-        })
+        let artifact_record = if let Some((stored, mime, filename)) = &stored_artifact {
+            let record = vault::insert_artifact_in_tx(
+                tx,
+                Some(&evidence_id.to_string()),
+                task_id,
+                kind.as_str(),
+                stored,
+                mime,
+                filename.as_deref(),
+                now,
+            )?;
+            audit::append(
+                tx,
+                AuditEntry::new(
+                    now,
+                    actor.kind.audit_type(),
+                    "evidence.artifact_stored",
+                    "artifact",
+                )
+                .entity_id(record.id.to_string())
+                .payload(json!({
+                    "taskId": task_id.to_string(),
+                    "sha256": record.sha256,
+                    "size": record.size_bytes,
+                    "mime": record.mime,
+                })),
+            )?;
+            Some(record)
+        } else {
+            None
+        };
+        Ok((
+            Evidence {
+                id: evidence_id,
+                task_id,
+                attempt_id: attempt_id.and_then(|raw: String| raw.parse().ok()),
+                agent_id: actor.id_str().map(str::to_string),
+                kind,
+                payload_json,
+                checksum_sha256: checksum.clone(),
+                created_at: now,
+            },
+            artifact_record,
+        ))
     })?;
+
+    hub.events().publish(crate::events::HubEvent::new(
+        now,
+        "evidence.posted",
+        crate::events::EntityRef::new("task", task_id.to_string()),
+        json!({
+            "taskId": task_id.to_string(),
+            "evidenceId": evidence.id.to_string(),
+            "kind": kind.as_str(),
+            "checksum": evidence.checksum_sha256,
+            "artifactId": artifact_record.map(|a| a.id.to_string()),
+        }),
+    ));
 
     hub.apply_event(
         task_id,
@@ -124,14 +264,17 @@ pub fn post_evidence(
         },
     )?;
 
-    if let Some(error) = validate_and_apply(hub, task_id)? {
+    let outcome = crate::evidence::validate::validate_and_apply(hub, task_id)?;
+    if outcome.ran && !outcome.passed {
         return Err(HubError::EvidenceInvalid {
             task_id: task_id.to_string(),
-            missing: error
+            missing: outcome
                 .missing
                 .iter()
                 .map(|kind| kind.as_str().to_string())
                 .collect(),
+            message: outcome.message(),
+            findings: outcome.findings,
         });
     }
     Ok(evidence)
@@ -200,7 +343,7 @@ pub struct EvidenceContext<'a> {
     pub evidence: &'a [Evidence],
 }
 
-/// Phase 3 adds content analysis and anti-fake checks here.
+/// Structural presence check kept as a trait for Phase 3 per-kind validators.
 pub trait EvidenceValidator {
     fn validate(&self, context: &EvidenceContext<'_>) -> Result<(), EvidenceValidationError>;
 }
@@ -213,11 +356,12 @@ impl EvidenceValidator for StructuralEvidenceValidator {
         let required = context.task.required_evidence();
         let present: std::collections::HashSet<EvidenceKind> =
             context.evidence.iter().map(|record| record.kind).collect();
-        let missing: Vec<EvidenceKind> = required
-            .iter()
-            .map(|requirement| requirement.kind)
-            .filter(|kind| !present.contains(kind))
-            .collect();
+        let mut missing: Vec<EvidenceKind> = Vec::new();
+        for requirement in required {
+            if !present.contains(&requirement.kind) && !missing.contains(&requirement.kind) {
+                missing.push(requirement.kind);
+            }
+        }
         if missing.is_empty() {
             Ok(())
         } else {
@@ -226,51 +370,13 @@ impl EvidenceValidator for StructuralEvidenceValidator {
     }
 }
 
-/// Run the structural validator for a task in `evidence_posted` and apply the
-/// system validation event. Returns the missing kinds when validation fails.
-pub fn validate_and_apply(
-    hub: &Hub,
-    task_id: TaskId,
-) -> HubResult<Option<EvidenceValidationError>> {
-    let task = hub
-        .db()
-        .read(|conn| task_repo::get(conn, task_id))?
-        .ok_or_else(|| HubError::TaskNotFound {
-            id: task_id.to_string(),
-        })?;
-    if task.state != crate::state::TaskState::EvidencePosted {
-        return Ok(None);
+/// Redact secret-looking values before showing an evidence payload.
+pub fn redacted_payload_json(evidence: &Evidence) -> String {
+    match serde_json::from_str::<Value>(&evidence.payload_json) {
+        Ok(value) => serde_json::to_string(&crate::hooks::secrets::redact_json(&value))
+            .unwrap_or_else(|_| evidence.payload_json.clone()),
+        Err(_) => crate::hooks::secrets::redact(&evidence.payload_json),
     }
-
-    let evidence = hub.db().read(|conn| latest_for_task(conn, task_id))?;
-    let result = StructuralEvidenceValidator.validate(&EvidenceContext {
-        task: &task,
-        evidence: &evidence,
-    });
-
-    let system = Actor::system();
-    match &result {
-        Ok(()) => {
-            hub.apply_event(
-                task_id,
-                TaskEvent::ValidationPassed,
-                &system,
-                EventInput::default(),
-            )?;
-        }
-        Err(error) => {
-            hub.apply_event(
-                task_id,
-                TaskEvent::ValidationFailed,
-                &system,
-                EventInput {
-                    reason: Some(error.to_string()),
-                    ..Default::default()
-                },
-            )?;
-        }
-    }
-    Ok(result.err())
 }
 
 fn evidence_from_row(row: &Row<'_>) -> rusqlite::Result<Evidence> {

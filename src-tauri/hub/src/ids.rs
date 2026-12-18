@@ -202,6 +202,34 @@ id_newtype!(
     /// A graph edge.
     GraphEdgeId
 );
+id_newtype!(
+    /// A hook definition.
+    HookId
+);
+id_newtype!(
+    /// A hook evaluation run.
+    HookRunId
+);
+id_newtype!(
+    /// An evidence validation run.
+    ValidationRunId
+);
+id_newtype!(
+    /// A vault artifact.
+    ArtifactId
+);
+id_newtype!(
+    /// A human waiver record.
+    PolicyExceptionId
+);
+id_newtype!(
+    /// A review request.
+    ReviewRequestId
+);
+id_newtype!(
+    /// A review lease.
+    ReviewLeaseId
+);
 
 #[cfg(test)]
 mod tests {

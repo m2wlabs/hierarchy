@@ -210,13 +210,13 @@ fn every_mutating_service_function_writes_an_audit_row() {
                 name: "reviewer".into(),
                 provider: "test".into(),
                 model: "test".into(),
-                tier: Tier::Reviewer,
+                tier: Tier::Leader,
                 declared_capabilities: vec![],
             },
         )
         .unwrap()
     });
-    let reviewer = Actor::agent(reviewer.agent.id.to_string(), Tier::Reviewer);
+    let reviewer = Actor::agent(reviewer.agent.id.to_string(), Tier::Leader);
     let specialist = audited(&hub, "agents::issue_token (specialist)", || {
         agents::issue_token(
             &hub,
@@ -267,7 +267,7 @@ fn every_mutating_service_function_writes_an_audit_row() {
             &worker,
             grant.fencing_token,
             EvidenceKind::CommandResult,
-            json!({ "output": "ok" }),
+            json!({ "command": "git status", "exit_code": 0 }),
         )
         .unwrap()
     });
@@ -324,7 +324,10 @@ fn every_mutating_service_function_writes_an_audit_row() {
         &worker,
         grant.fencing_token,
         EvidenceKind::TestOutput,
-        json!({ "output": "1 passed" }),
+        json!({
+            "command": "cargo test",
+            "output": "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n"
+        }),
     )
     .unwrap();
     audited(&hub, "review::post_review (reject)", || {
@@ -349,7 +352,10 @@ fn every_mutating_service_function_writes_an_audit_row() {
         &worker,
         fresh.fencing_token,
         EvidenceKind::TestOutput,
-        json!({ "output": "2 passed" }),
+        json!({
+            "command": "cargo test",
+            "output": "test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n"
+        }),
     )
     .unwrap();
     audited(&hub, "review::post_review (approve + merge)", || {
@@ -489,6 +495,208 @@ fn every_mutating_service_function_writes_an_audit_row() {
     assert_eq!(outcome.breaches.len(), 1);
     assert_eq!(outcome.breaches[0].budget_id, budget.id);
     audited(&hub, "guard::project_resume", || {
+        guard::project_resume(&hub, project.id, &human).unwrap()
+    });
+
+    // Phase 3: hooks, waivers, review policy/leases, vault export, leader
+    // escalation action and project pause.
+    let hook = audited(&hub, "hooks::create_hook", || {
+        crate::hooks::create_hook(
+            &hub,
+            crate::hooks::HookInput {
+                scope: crate::hooks::HookScope::Global,
+                scope_ref: None,
+                boundary: crate::hooks::HookBoundary::BeforeComplete,
+                rule_type: crate::hooks::RuleType::PathGuard,
+                params: json!({ "deny_globs": ["infra/**"] }),
+                action: crate::hooks::HookAction::Warn,
+                severity: crate::hooks::HookSeverity::Info,
+            },
+            &human,
+        )
+        .unwrap()
+    });
+    let hook_input = crate::hooks::HookInput {
+        scope: crate::hooks::HookScope::Global,
+        scope_ref: None,
+        boundary: crate::hooks::HookBoundary::BeforeComplete,
+        rule_type: crate::hooks::RuleType::PathGuard,
+        params: json!({ "deny_globs": ["infra/**", "secrets/**"] }),
+        action: crate::hooks::HookAction::Warn,
+        severity: crate::hooks::HookSeverity::Warning,
+    };
+    audited(&hub, "hooks::update_hook", || {
+        crate::hooks::update_hook(&hub, hook.id, hook_input, &human).unwrap()
+    });
+    audited(&hub, "hooks::set_hook_enabled", || {
+        crate::hooks::set_hook_enabled(&hub, hook.id, false, &human).unwrap()
+    });
+    audited(&hub, "hooks::waive_hook", || {
+        crate::hooks::waive_hook(
+            &hub,
+            hook.id,
+            Some(api),
+            None,
+            None,
+            "phase 3 audit coverage waiver",
+            &human,
+        )
+        .unwrap()
+    });
+
+    // Raise the budget so the remaining Phase 3 flow is not paused by the
+    // earlier breach test.
+    audited(&hub, "guard::budget_set (raise limit)", || {
+        guard::budget_set(
+            &hub,
+            Budget {
+                id: budget.id.clone(),
+                scope: BudgetScope::Project,
+                scope_id: project.id.to_string(),
+                token_limit: None,
+                cost_limit_micro_usd: Some(1_000_000),
+                warn_threshold_pct: 80,
+                over_limit_action: OverLimitAction::PauseProject,
+            },
+        )
+        .unwrap()
+    });
+
+    // Put `api` in review.
+    let grant = hub
+        .apply_event(
+            api,
+            TaskEvent::Claim,
+            &specialist_actor,
+            EventInput::default(),
+        )
+        .unwrap()
+        .lease
+        .unwrap();
+    hub.apply_event(
+        api,
+        TaskEvent::Start,
+        &specialist_actor,
+        with_token(grant.fencing_token),
+    )
+    .unwrap();
+    audited(&hub, "evidence::post_evidence (phase 3)", || {
+        evidence_store::post_evidence(
+            &hub,
+            api,
+            &specialist_actor,
+            grant.fencing_token,
+            EvidenceKind::TestOutput,
+            json!({
+                "command": "cargo test",
+                "output": "test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+"
+            }),
+        )
+        .unwrap()
+    });
+
+    // Review policy, review leases and pin/reassign/human decision.
+    let policy = crate::review::ReviewPolicy {
+        approvals_required: 1,
+        ..Default::default()
+    };
+    audited(&hub, "review::set_policy", || {
+        crate::review::policy::set_policy(
+            &hub,
+            crate::review::ReviewScope::Task,
+            &api.to_string(),
+            policy,
+            &human,
+        )
+        .unwrap()
+    });
+    let lease_grant = audited(&hub, "review::claim_review", || {
+        crate::review::claim_review(&hub, api, &reviewer).unwrap()
+    });
+    audited(&hub, "review::release_review", || {
+        crate::review::release_review(&hub, api, Some(lease_grant.fencing_token), &reviewer)
+            .unwrap()
+    });
+    audited(&hub, "review::claim_review (again)", || {
+        crate::review::claim_review(&hub, api, &reviewer).unwrap()
+    });
+
+    // Leader-level escalation action: send back with guidance.
+    let opened =
+        crate::escalation::open_escalation(&hub, api, "validation_failure_loop", None).unwrap();
+    assert_eq!(opened.level, "leader");
+    audited(
+        &hub,
+        "escalation::resolve_escalation (leader guidance)",
+        || {
+            crate::escalation::resolve_escalation(
+                &hub,
+                opened.id,
+                "send_back_with_guidance",
+                Some("add coverage"),
+                &reviewer,
+            )
+            .unwrap()
+        },
+    );
+    audited(&hub, "review::pin_reviewer", || {
+        crate::review::pin_reviewer(
+            &hub,
+            api,
+            Some(reviewer.id_str().unwrap().parse().unwrap()),
+            &human,
+        )
+        .unwrap()
+    });
+    audited(&hub, "review::reassign_review", || {
+        crate::review::reassign_review(
+            &hub,
+            api,
+            Some(reviewer.id_str().unwrap().parse().unwrap()),
+            &human,
+        )
+        .unwrap()
+    });
+    let to_decide = inspected(&hub, api);
+    audited(&hub, "review::human_decide", || {
+        crate::review::human_decide(&hub, api, true, Some("human approval"), to_decide, &human)
+            .unwrap()
+    });
+
+    // Vault export is audited.
+    let stored = crate::evidence::vault::put(&hub, b"audit export artifact").unwrap();
+    let artifact = hub
+        .db()
+        .write(|tx| {
+            crate::evidence::vault::insert_artifact_in_tx(
+                tx,
+                None,
+                api,
+                "log_output",
+                &stored,
+                "text/plain",
+                Some("audit.txt"),
+                1,
+            )
+        })
+        .unwrap();
+    let export_dir = tempfile::tempdir().unwrap();
+    let destination = export_dir.path().join("audit-export.txt");
+    audited(&hub, "evidence::vault::export", || {
+        crate::evidence::vault::export(&hub, artifact.id, destination.to_str().unwrap(), &human)
+            .unwrap()
+    });
+    assert_eq!(
+        std::fs::read(&destination).unwrap(),
+        b"audit export artifact"
+    );
+
+    // Project pause is audited (resume uses guard::project_resume below).
+    audited(&hub, "project::pause", || {
+        project::pause(&hub, project.id, Some("audit coverage"), &human).unwrap()
+    });
+    audited(&hub, "guard::project_resume (after phase 3 pause)", || {
         guard::project_resume(&hub, project.id, &human).unwrap()
     });
 

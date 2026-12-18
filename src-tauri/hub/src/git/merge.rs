@@ -48,9 +48,257 @@ impl MergeCheck for IntegrationClean {
     }
 }
 
+/// Re-run blocking hooks on the final diff before merging.
+pub struct HookMergeCheck;
+
+impl MergeCheck for HookMergeCheck {
+    fn name(&self) -> &'static str {
+        "hooks"
+    }
+
+    fn check(&self, context: &MergeContext<'_>) -> HubResult<()> {
+        let evidence = context
+            .hub
+            .db()
+            .read(|conn| crate::evidence::store::latest_for_task(conn, context.task.id))?;
+        let diff = crate::evidence::diff::task_diff_data(context.hub, context.task)?;
+        let mut blocked_findings = Vec::new();
+        for boundary in [
+            crate::hooks::HookBoundary::BeforeComplete,
+            crate::hooks::HookBoundary::BeforeReview,
+        ] {
+            let report = crate::hooks::evaluate_hooks(
+                context.hub,
+                &crate::hooks::EvaluationInput {
+                    task: context.task,
+                    attempt_id: None,
+                    boundary,
+                    diff: diff.as_ref(),
+                    evidence: &evidence,
+                },
+                false,
+            )?;
+            if report.blocked {
+                blocked_findings.extend(report.findings);
+            }
+        }
+        if !blocked_findings.is_empty() {
+            let message = blocked_findings
+                .first()
+                .map(|finding| finding.message.clone())
+                .unwrap_or_else(|| "a hook blocked the merge".into());
+            return Err(HubError::HookBlocked {
+                task_id: context.task.id.to_string(),
+                findings: blocked_findings,
+                message,
+            });
+        }
+        Ok(())
+    }
+}
+
+pub const VERIFY_COMMAND_KEY: &str = "project.verify_command";
+pub const VERIFY_TIMEOUT_KEY: &str = "project.verify_command_timeout_seconds";
+pub const DEFAULT_VERIFY_TIMEOUT_SECONDS: u64 = 120;
+
+/// Optional human-configured verify command (P3-8): argv-only, no shell,
+/// timeout, scrubbed environment, runs in the task worktree before merge.
+pub struct VerifyCommandCheck;
+
+impl MergeCheck for VerifyCommandCheck {
+    fn name(&self) -> &'static str {
+        "verify_command"
+    }
+
+    fn check(&self, context: &MergeContext<'_>) -> HubResult<()> {
+        let project_id = context
+            .hub
+            .db()
+            .read(|conn| task_repo::project_of_task(conn, context.task.id))?
+            .map(|(id, _)| id)
+            .ok_or_else(|| HubError::MergeFailed {
+                reason: "task has no project".into(),
+            })?;
+        let (argv, timeout_seconds) = context.hub.db().read(|conn| {
+            let argv: Option<Vec<String>> = match settings::get_in_conn(
+                conn,
+                Scope::Project,
+                Some(&project_id.to_string()),
+                VERIFY_COMMAND_KEY,
+            )? {
+                None | Some(serde_json::Value::Null) => None,
+                Some(serde_json::Value::Array(items)) => {
+                    let mut argv = Vec::new();
+                    for item in items {
+                        let Some(part) = item.as_str() else {
+                            return Err(HubError::InvalidInput {
+                                field: Some(VERIFY_COMMAND_KEY.into()),
+                                message: "verify command must be an argv list of strings".into(),
+                            });
+                        };
+                        argv.push(part.to_string());
+                    }
+                    Some(argv)
+                }
+                Some(_) => {
+                    return Err(HubError::InvalidInput {
+                        field: Some(VERIFY_COMMAND_KEY.into()),
+                        message: "verify command must be an argv list of strings".into(),
+                    });
+                }
+            };
+            let timeout = match settings::get_in_conn(
+                conn,
+                Scope::Project,
+                Some(&project_id.to_string()),
+                VERIFY_TIMEOUT_KEY,
+            )? {
+                Some(serde_json::Value::Number(number)) => number
+                    .as_u64()
+                    .unwrap_or(DEFAULT_VERIFY_TIMEOUT_SECONDS)
+                    .clamp(1, 3_600),
+                _ => DEFAULT_VERIFY_TIMEOUT_SECONDS,
+            };
+            Ok((argv, timeout))
+        })?;
+        let Some(argv) = argv else {
+            return Ok(());
+        };
+        if argv.is_empty() || argv[0].trim().is_empty() {
+            return Err(HubError::InvalidInput {
+                field: Some(VERIFY_COMMAND_KEY.into()),
+                message: "verify command argv must not be empty".into(),
+            });
+        }
+        let worktree = context
+            .task
+            .worktree_path
+            .as_deref()
+            .map(PathBuf::from)
+            .filter(|path| path.is_dir())
+            .ok_or_else(|| HubError::MergeCheckFailed {
+                reason: "task has no worktree to run the verify command in".into(),
+            })?;
+        run_verify_command(&argv, &worktree, timeout_seconds)
+    }
+}
+
+fn run_verify_command(argv: &[String], worktree: &Path, timeout_seconds: u64) -> HubResult<()> {
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    let mut command = Command::new(&argv[0]);
+    command
+        .args(&argv[1..])
+        .current_dir(worktree)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    // Scrubbed environment: only the minimal variables needed to find tools.
+    command.env_clear();
+    for key in [
+        "PATH",
+        "HOME",
+        "USERPROFILE",
+        "SystemRoot",
+        "WINDIR",
+        "TMP",
+        "TEMP",
+        "TMPDIR",
+        "LANG",
+        "LC_ALL",
+        "PATHEXT",
+        "COMSPEC",
+    ] {
+        if let Ok(value) = std::env::var(key) {
+            command.env(key, value);
+        }
+    }
+    let mut child = command.spawn().map_err(|err| HubError::MergeCheckFailed {
+        reason: format!("verify command '{}' could not start: {err}", argv[0]),
+    })?;
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+    let stdout_reader = std::thread::spawn(move || {
+        use std::io::Read;
+        let mut buf = Vec::new();
+        if let Some(mut pipe) = stdout_pipe {
+            let _ = pipe.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let stderr_reader = std::thread::spawn(move || {
+        use std::io::Read;
+        let mut buf = Vec::new();
+        if let Some(mut pipe) = stderr_pipe {
+            let _ = pipe.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let deadline = Instant::now() + Duration::from_secs(timeout_seconds);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = stdout_reader.join();
+                    let _ = stderr_reader.join();
+                    return Err(HubError::MergeCheckFailed {
+                        reason: format!("verify command timed out after {timeout_seconds}s"),
+                    });
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(err) => {
+                let _ = child.kill();
+                return Err(HubError::MergeCheckFailed {
+                    reason: format!("verify command wait failed: {err}"),
+                });
+            }
+        }
+    };
+    let stdout = stdout_reader.join().unwrap_or_default();
+    let stderr = stderr_reader.join().unwrap_or_default();
+    if !status.success() {
+        let tail = |bytes: &[u8]| -> String {
+            let text = String::from_utf8_lossy(bytes);
+            let trimmed: String = text
+                .chars()
+                .rev()
+                .take(800)
+                .collect::<String>()
+                .chars()
+                .rev()
+                .collect();
+            trimmed.trim().to_string()
+        };
+        return Err(HubError::MergeCheckFailed {
+            reason: format!(
+                "verify command exited with {}: {}",
+                status
+                    .code()
+                    .map(|code| code.to_string())
+                    .unwrap_or_else(|| "signal".into()),
+                if tail(&stderr).is_empty() {
+                    tail(&stdout)
+                } else {
+                    tail(&stderr)
+                }
+            ),
+        });
+    }
+    Ok(())
+}
+
 /// Checks run before every merge.
 pub fn default_checks() -> Vec<Box<dyn MergeCheck>> {
-    vec![Box::new(IntegrationClean)]
+    vec![
+        Box::new(IntegrationClean),
+        Box::new(HookMergeCheck),
+        Box::new(VerifyCommandCheck),
+    ]
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -254,6 +502,28 @@ pub fn merge_approved_task(hub: &Hub, task_id: TaskId) -> HubResult<MergeOutcome
     let outcome = match merge_task(hub, task_id) {
         Ok(outcome) => outcome,
         Err(err) => {
+            // Pre-merge check failures send the task back to `in_progress` so
+            // the worker can fix the issue and re-submit.
+            if matches!(
+                err,
+                HubError::MergeCheckFailed { .. } | HubError::HookBlocked { .. }
+            ) && let Ok(Some(task)) = hub.db().read(|conn| task_repo::get(conn, task_id))
+                && task.state == crate::state::TaskState::Approved
+            {
+                let reason = err.to_string();
+                if let Err(apply_err) = hub.apply_event(
+                    task_id,
+                    TaskEvent::MergeCheckFailed,
+                    &Actor::system(),
+                    EventInput {
+                        reason: Some(reason),
+                        ..Default::default()
+                    },
+                ) {
+                    tracing::warn!(task = %task_id, error = %apply_err, "merge check failure transition failed");
+                }
+                return Err(err);
+            }
             // Persist the failure so the UI can show it and recovery/retry can
             // pick it up. Only approved tasks waiting for a merge are marked;
             // a paused project is a deferral, not a failure.

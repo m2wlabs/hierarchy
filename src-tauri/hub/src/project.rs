@@ -268,6 +268,73 @@ fn slugify(name: &str) -> String {
     }
 }
 
+/// Human-only: pause a project and block every task that is still working.
+pub fn pause(
+    hub: &Hub,
+    project_id: ProjectId,
+    reason: Option<&str>,
+    actor: &crate::actor::Actor,
+) -> HubResult<Project> {
+    if !actor.is_human() {
+        return Err(HubError::Forbidden {
+            action: "pause project".into(),
+            actor: actor.kind.as_str().into(),
+        });
+    }
+    let now = hub.clock().now_ms();
+    let reason_text = reason
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .unwrap_or("paused_by_human");
+    hub.db().write(|tx| {
+        let changed = tx.execute(
+            "UPDATE projects SET status = 'paused', paused_reason = ?2, updated_at = ?3
+             WHERE id = ?1 AND status != 'paused'",
+            params![project_id.to_string(), reason_text, now],
+        )?;
+        if changed == 0 {
+            return Err(HubError::InvalidInput {
+                field: Some("project_id".into()),
+                message: "project is already paused or missing".into(),
+            });
+        }
+        audit::append(
+            tx,
+            AuditEntry::new(now, ActorType::Human, "project.paused", "project")
+                .entity_id(project_id.to_string())
+                .project(project_id)
+                .payload(json!({ "reason": reason_text })),
+        )?;
+        Ok(())
+    })?;
+    let tasks = hub
+        .db()
+        .read(|conn| crate::task::repo::list_by_project(conn, project_id))?;
+    for task in tasks {
+        if !matches!(
+            task.state,
+            crate::state::TaskState::Approved | crate::state::TaskState::Blocked
+        ) && let Err(err) = hub.apply_event(
+            task.id,
+            crate::state::TaskEvent::ProjectPause,
+            &crate::actor::Actor::system(),
+            crate::state::EventInput {
+                reason: Some(reason_text.to_string()),
+                ..Default::default()
+            },
+        ) {
+            tracing::warn!(task = %task.id, error = %err, "could not pause task");
+        }
+    }
+    hub.events().publish(crate::events::HubEvent::new(
+        now,
+        "project.paused",
+        crate::events::EntityRef::new("project", project_id.to_string()),
+        json!({ "reason": reason_text }),
+    ));
+    get(hub, project_id)
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;

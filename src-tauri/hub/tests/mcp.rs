@@ -222,7 +222,7 @@ async fn setup() -> Fixture {
 
     let worker_token = issue_token(&hub, "worker-1", Tier::Worker);
     let worker2_token = issue_token(&hub, "worker-2", Tier::Worker);
-    let reviewer_token = issue_token(&hub, "reviewer-1", Tier::Reviewer);
+    let reviewer_token = issue_token(&hub, "reviewer-1", Tier::Leader);
 
     let manager = Arc::new(McpManager::new());
     let status = manager.start(hub.clone()).await.expect("start MCP");
@@ -316,6 +316,12 @@ async fn full_lifecycle_over_mcp_merges_and_unlocks_dependent() {
         "request_review",
         "get_review_queue",
         "post_review",
+        "check_hooks",
+        "report_hook_violation",
+        "claim_review",
+        "release_review",
+        "get_escalations",
+        "resolve_escalation",
         "report_usage",
     ] {
         assert!(
@@ -414,7 +420,7 @@ async fn full_lifecycle_over_mcp_merges_and_unlocks_dependent() {
             "task_id": fx.task_a.to_string(),
             "fencing_token": token,
             "kind": "command_result",
-            "payload": { "command": "echo ok", "stdout": "ok" }
+            "payload": { "command": "echo ok", "exit_code": 0, "stdout": "ok" }
         }),
     )
     .await;
@@ -639,7 +645,7 @@ async fn missing_or_revoked_tokens_and_bad_origin_are_rejected_before_tools() {
 async fn self_review_is_rejected_over_mcp() {
     let fx = setup().await;
     // A reviewer-tier agent that authors the work still cannot approve it.
-    let author_token = issue_token(&fx.hub, "author-reviewer", Tier::Reviewer);
+    let author_token = issue_token(&fx.hub, "author-reviewer", Tier::Leader);
     let author = connect(&fx.url, &author_token).await;
 
     let (is_error, claim) = call(
@@ -657,16 +663,32 @@ async fn self_review_is_rejected_over_mcp() {
             "task_id": fx.task_a.to_string(),
             "fencing_token": token,
             "kind": "command_result",
-            "payload": { "stdout": "ok" }
+            "payload": { "command": "true", "exit_code": 0, "stdout": "ok" }
         }),
     )
     .await;
     assert!(!is_error, "{posted}");
     assert_eq!(posted["task"]["state"], "in_review");
 
+    // The queue is filtered per agent: the author is never eligible.
     let (is_error, queue) = call(&author, "get_review_queue", json!({})).await;
     assert!(!is_error, "{queue}");
-    let evidence = &queue["queue"][0]["latest_evidence"][0];
+    assert!(
+        queue["queue"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|entry| entry["task"]["id"] != fx.task_a.to_string()),
+        "author must not see the task in its review queue: {queue}"
+    );
+    let (is_error, context) = call(
+        &author,
+        "get_task_context",
+        json!({ "task_id": fx.task_a.to_string() }),
+    )
+    .await;
+    assert!(!is_error, "{context}");
+    let evidence = &context["evidence"][0];
     let (is_error, reviewed) = call(
         &author,
         "post_review",
@@ -723,7 +745,7 @@ async fn zombie_agent_cannot_post_evidence_or_renew_after_lease_expiry() {
             "task_id": fx.task_a.to_string(),
             "fencing_token": old_token,
             "kind": "command_result",
-            "payload": { "stdout": "zombie write" }
+            "payload": { "command": "true", "exit_code": 0, "stdout": "zombie write" }
         }),
     )
     .await;
@@ -756,7 +778,7 @@ async fn zombie_agent_cannot_post_evidence_or_renew_after_lease_expiry() {
             "task_id": fx.task_a.to_string(),
             "fencing_token": new_token,
             "kind": "command_result",
-            "payload": { "stdout": "ok" }
+            "payload": { "command": "true", "exit_code": 0, "stdout": "ok" }
         }),
     )
     .await;
@@ -898,7 +920,7 @@ async fn slow_merge_does_not_block_other_mcp_clients_or_the_db_lock() {
             "task_id": fx.task_a.to_string(),
             "fencing_token": token,
             "kind": "command_result",
-            "payload": { "stdout": "ok" }
+            "payload": { "command": "true", "exit_code": 0, "stdout": "ok" }
         }),
     )
     .await;
@@ -991,5 +1013,259 @@ async fn slow_merge_does_not_block_other_mcp_clients_or_the_db_lock() {
 
     worker.cancel().await.ok();
     second.cancel().await.ok();
+    fx.manager.stop(&fx.hub).await.unwrap();
+}
+
+#[tokio::test]
+async fn phase3_validation_hooks_reviewer_change_and_merge_over_mcp() {
+    let fx = setup().await;
+    let worker = connect(&fx.url, &fx.worker_token).await;
+    let reviewer = connect(&fx.url, &fx.reviewer_token).await;
+
+    // Human installs a blocking secret-scan hook scoped to task a.
+    let human = hierarchy_hub::actor::Actor::human();
+    let hook = hierarchy_hub::hooks::create_hook(
+        &fx.hub,
+        hierarchy_hub::hooks::HookInput {
+            scope: hierarchy_hub::hooks::HookScope::Task,
+            scope_ref: Some(fx.task_a.to_string()),
+            boundary: hierarchy_hub::hooks::HookBoundary::BeforeComplete,
+            rule_type: hierarchy_hub::hooks::RuleType::SecretScan,
+            params: json!({}),
+            action: hierarchy_hub::hooks::HookAction::Block,
+            severity: hierarchy_hub::hooks::HookSeverity::Critical,
+        },
+        &human,
+    )
+    .unwrap();
+    assert_eq!(hook.scope, hierarchy_hub::hooks::HookScope::Task);
+
+    let (is_error, claim) = call(
+        &worker,
+        "claim_task",
+        json!({ "task_id": fx.task_a.to_string() }),
+    )
+    .await;
+    assert!(!is_error, "{claim}");
+    let token = claim["lease"]["fencing_token"].as_i64().unwrap();
+    let worktree = PathBuf::from(claim["task"]["worktree_path"].as_str().unwrap());
+    std::fs::write(worktree.join("a.txt"), "from task a\n").unwrap();
+    git_ok(&worktree, &["add", "-A"]);
+    git_ok(&worktree, &["commit", "-m", "task a work"]);
+
+    // 1. Fake diff evidence is rejected with machine-readable findings.
+    let (is_error, fake) = call(
+        &worker,
+        "post_evidence",
+        json!({
+            "task_id": fx.task_a.to_string(),
+            "fencing_token": token,
+            "kind": "file_diff",
+            "payload": {
+                "files": ["src/fake.rs"],
+                "stats": { "additions": 99, "deletions": 7, "files": 3 }
+            }
+        }),
+    )
+    .await;
+    assert!(is_error, "fabricated diff must be rejected: {fake}");
+    assert_eq!(error_code(&fake), "evidence.invalid");
+    let findings = fake["error"]["findings"].as_array().unwrap();
+    assert!(
+        findings
+            .iter()
+            .any(|f| f["code"] == "evidence.diff_mismatch"),
+        "expected diff_mismatch finding: {fake}"
+    );
+    let (is_error, context) = call(
+        &worker,
+        "get_task_context",
+        json!({ "task_id": fx.task_a.to_string() }),
+    )
+    .await;
+    assert!(!is_error, "{context}");
+    assert_eq!(context["task"]["state"], "in_progress");
+    assert!(
+        context["validation_findings"]["outcome"] == "failed",
+        "validation findings must be visible in get_task_context: {context}"
+    );
+
+    // 2. Real evidence carrying a secret in the diff is blocked by the hook.
+    std::fs::write(worktree.join("a.txt"), "AKIAIOSFODNN7EXAMPLE\n").unwrap();
+    git_ok(&worktree, &["add", "-A"]);
+    git_ok(&worktree, &["commit", "-m", "add secret"]);
+    let (is_error, secret) = call(
+        &worker,
+        "post_evidence",
+        json!({
+            "task_id": fx.task_a.to_string(),
+            "fencing_token": token,
+            "kind": "command_result",
+            "payload": { "command": "test", "exit_code": 0, "stdout": "ok" }
+        }),
+    )
+    .await;
+    assert!(is_error, "hook must block the secret: {secret}");
+    assert_eq!(error_code(&secret), "evidence.invalid");
+    let findings = secret["error"]["findings"].as_array().unwrap();
+    assert!(
+        findings.iter().any(|f| f["code"] == "hook.blocked"),
+        "expected hook.blocked finding: {secret}"
+    );
+    let (is_error, dry) = call(
+        &worker,
+        "check_hooks",
+        json!({ "task_id": fx.task_a.to_string() }),
+    )
+    .await;
+    assert!(!is_error, "{dry}");
+    assert_eq!(
+        dry["blocked"], true,
+        "check_hooks must report blocked: {dry}"
+    );
+    let (is_error, violation) = call(
+        &worker,
+        "report_hook_violation",
+        json!({
+            "task_id": fx.task_a.to_string(),
+            "hook_id": hook.id.to_string(),
+            "details": "secret found in a.txt",
+            "severity": "warning"
+        }),
+    )
+    .await;
+    assert!(!is_error, "{violation}");
+    assert_eq!(violation["recorded"], true);
+
+    // 3. Fix the branch so the secret is gone from the final diff, then post
+    // real evidence. A new attempt starts after validation_failed.
+    git_ok(&worktree, &["reset", "--hard", "HEAD~1"]);
+    std::fs::write(worktree.join("a.txt"), "from task a fixed\n").unwrap();
+    git_ok(&worktree, &["add", "-A"]);
+    git_ok(&worktree, &["commit", "-m", "fix secret"]);
+    let (is_error, posted) = call(
+        &worker,
+        "post_evidence",
+        json!({
+            "task_id": fx.task_a.to_string(),
+            "fencing_token": token,
+            "kind": "command_result",
+            "payload": { "command": "test", "exit_code": 0, "stdout": "all good" }
+        }),
+    )
+    .await;
+    assert!(!is_error, "{posted}");
+    assert_eq!(posted["task"]["state"], "in_review");
+
+    // 4. The human changes the reviewer mid-flight (reassign to reviewer-2).
+    let issued = agents::issue_token(
+        &fx.hub,
+        NewAgent {
+            name: "reviewer-2".into(),
+            provider: "openai".into(),
+            model: "gpt-4o-mini".into(),
+            tier: Tier::Leader,
+            declared_capabilities: vec![],
+        },
+    )
+    .unwrap();
+    let reviewer2_token = issued.token.expose_secret().clone();
+    let reviewer2 = connect(&fx.url, &reviewer2_token).await;
+    hierarchy_hub::review::reassign_review(&fx.hub, fx.task_a, Some(issued.agent.id), &human)
+        .unwrap();
+
+    // reviewer-1 lost eligibility; reviewer-2 sees the task and claims it.
+    let (is_error, old_queue) = call(&reviewer, "get_review_queue", json!({})).await;
+    assert!(!is_error, "{old_queue}");
+    assert!(
+        old_queue["queue"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|entry| entry["task"]["id"] != fx.task_a.to_string()),
+        "previous reviewer must not see the reassigned task: {old_queue}"
+    );
+    let (is_error, old_claim) = call(
+        &reviewer,
+        "claim_review",
+        json!({ "task_id": fx.task_a.to_string() }),
+    )
+    .await;
+    assert!(is_error, "{old_claim}");
+    assert_eq!(error_code(&old_claim), "review.not_eligible");
+
+    let (is_error, queue) = call(&reviewer2, "get_review_queue", json!({})).await;
+    assert!(!is_error, "{queue}");
+    let entry = queue["queue"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["task"]["id"] == fx.task_a.to_string())
+        .expect("reassigned task in reviewer-2 queue");
+    let inspected: Vec<Value> = entry["latest_evidence"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|evidence| {
+            json!({
+                "id": evidence["id"],
+                "checksum_sha256": evidence["checksum_sha256"],
+            })
+        })
+        .collect();
+    let (is_error, lease) = call(
+        &reviewer2,
+        "claim_review",
+        json!({ "task_id": fx.task_a.to_string() }),
+    )
+    .await;
+    assert!(!is_error, "{lease}");
+    let _fencing = lease["fencing_token"].as_i64().unwrap();
+
+    let (is_error, reviewed) = call(
+        &reviewer2,
+        "post_review",
+        json!({
+            "task_id": fx.task_a.to_string(),
+            "approved": true,
+            "feedback": "verified",
+            "inspected_evidence": inspected
+        }),
+    )
+    .await;
+    assert!(!is_error, "{reviewed}");
+    assert_eq!(reviewed["task"]["state"], "approved");
+    assert_eq!(reviewed["task"]["merge_status"], "merged", "{reviewed}");
+    assert_eq!(reviewed["merge"]["merged"], true, "{reviewed}");
+
+    // 5. The dependent task unlocks after the merge.
+    let (is_error, available) = call(
+        &worker,
+        "get_available_tasks",
+        json!({ "project_id": fx.project_id.to_string() }),
+    )
+    .await;
+    assert!(!is_error, "{available}");
+    let available_ids: Vec<String> = available["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|task| task["id"].as_str().unwrap().to_string())
+        .collect();
+    assert!(
+        available_ids.contains(&fx.task_b.to_string()),
+        "dependent task b must unlock: {available}"
+    );
+
+    let (is_error, escalations) = call(&worker, "get_escalations", json!({})).await;
+    assert!(!is_error, "{escalations}");
+    assert!(
+        escalations["escalations"].is_array(),
+        "get_escalations shape: {escalations}"
+    );
+
+    worker.cancel().await.ok();
+    reviewer.cancel().await.ok();
+    reviewer2.cancel().await.ok();
     fx.manager.stop(&fx.hub).await.unwrap();
 }

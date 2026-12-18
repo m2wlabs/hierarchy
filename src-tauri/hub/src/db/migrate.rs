@@ -69,6 +69,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0009_available_tasks_index",
         sql: include_str!("../../migrations/0009_available_tasks_index.sql"),
     },
+    Migration {
+        version: 10,
+        name: "0010_phase3",
+        sql: include_str!("../../migrations/0010_phase3.sql"),
+    },
 ];
 
 /// Bring the database up to date. Safe to call on every start.

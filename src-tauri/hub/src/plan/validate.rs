@@ -169,6 +169,58 @@ pub fn validate(draft: &PlanDraft) -> HubResult<PlanValidation> {
         })?;
     }
 
+    // Plan-sourced hooks: closed rule types, valid params, plan/task scope only.
+    for (hook_idx, hook) in draft.hooks.iter().enumerate() {
+        let hook_path = format!("hooks[{hook_idx}]");
+        match hook.scope.as_str() {
+            "plan" => {
+                if hook.task_key.is_some() {
+                    return Err(invalid(
+                        format!("{hook_path}.task_key"),
+                        "task_key is only allowed when scope is 'task'",
+                    ));
+                }
+            }
+            "task" => {
+                let Some(key) = hook.task_key.as_deref().map(str::trim) else {
+                    return Err(invalid(
+                        format!("{hook_path}.task_key"),
+                        "task-scoped plan hooks need a task_key",
+                    ));
+                };
+                if !task_keys.contains(key) {
+                    return Err(invalid(
+                        format!("{hook_path}.task_key"),
+                        format!("unknown task key '{key}'"),
+                    ));
+                }
+            }
+            other => {
+                return Err(invalid(
+                    format!("{hook_path}.scope"),
+                    format!("plan hooks only support scope 'plan' or 'task', got '{other}'"),
+                ));
+            }
+        }
+        hook.boundary
+            .parse::<crate::hooks::HookBoundary>()
+            .map_err(|err| invalid(format!("{hook_path}.boundary"), err))?;
+        let rule_type = hook
+            .rule_type
+            .parse::<crate::hooks::RuleType>()
+            .map_err(|err| invalid(format!("{hook_path}.rule_type"), err))?;
+        hook.action
+            .parse::<crate::hooks::HookAction>()
+            .map_err(|err| invalid(format!("{hook_path}.action"), err))?;
+        if let Some(severity) = &hook.severity {
+            severity
+                .parse::<crate::hooks::HookSeverity>()
+                .map_err(|err| invalid(format!("{hook_path}.severity"), err))?;
+        }
+        crate::hooks::rules::parse_rule(rule_type, &hook.params)
+            .map_err(|err| invalid(format!("{hook_path}.params"), err.to_string()))?;
+    }
+
     Ok(PlanValidation { warnings })
 }
 
@@ -188,6 +240,11 @@ mod tests {
             required_evidence: vec![EvidenceRequirement {
                 kind: EvidenceKind::TestOutput,
                 description: None,
+                command: None,
+                pattern: None,
+                min_count: None,
+                min_width: None,
+                min_height: None,
             }],
             lock_keys: vec![],
             touches_paths: vec![],
@@ -200,6 +257,7 @@ mod tests {
             schema_version: 1,
             spec_hash: None,
             blueprint_hash: None,
+            hooks: vec![],
             stages: vec![StageDraft {
                 name: "Stage".into(),
                 description: None,

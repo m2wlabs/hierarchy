@@ -59,14 +59,15 @@ pub fn import(hub: &Hub, project_id: ProjectId, draft: PlanDraft) -> HubResult<I
         )?;
         tx.execute(
             "INSERT INTO plan_versions
-                (id, project_id, version, spec_hash, blueprint_hash, status, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, 'draft', ?6)",
+                (id, project_id, version, spec_hash, blueprint_hash, status, hooks_json, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, 'draft', ?6, ?7)",
             rusqlite::params![
                 plan_version_id.to_string(),
                 project_id.to_string(),
                 version,
                 spec_hash,
                 blueprint_hash,
+                json_string(&draft.hooks)?,
                 now
             ],
         )?;
@@ -152,6 +153,14 @@ pub fn import(hub: &Hub, project_id: ProjectId, draft: PlanDraft) -> HubResult<I
                 rusqlite::params![task_id.to_string(), dep_id.to_string()],
             )?;
         }
+
+        crate::hooks::insert_plan_hooks_in_tx(
+            tx,
+            plan_version_id,
+            &draft.hooks,
+            &task_by_key,
+            now,
+        )?;
 
         audit::append(
             tx,

@@ -157,13 +157,14 @@ pub struct EvidenceDto {
 
 impl From<evidence_store::Evidence> for EvidenceDto {
     fn from(evidence: evidence_store::Evidence) -> Self {
+        let payload_json = evidence_store::redacted_payload_json(&evidence);
         Self {
             id: evidence.id.to_string(),
             task_id: evidence.task_id.to_string(),
             attempt_id: evidence.attempt_id.map(|id| id.to_string()),
             agent_id: evidence.agent_id,
             kind: evidence.kind.as_str().to_string(),
-            payload_json: evidence.payload_json,
+            payload_json,
             checksum_sha256: evidence.checksum_sha256,
             created_at: evidence.created_at,
         }
@@ -179,6 +180,9 @@ pub struct EscalationDto {
     pub created_at: i64,
     pub resolved_at: Option<i64>,
     pub resolution: Option<String>,
+    pub reason: Option<String>,
+    pub leader_agent_id: Option<String>,
+    pub deadline_at: Option<i64>,
 }
 
 impl From<Escalation> for EscalationDto {
@@ -191,6 +195,9 @@ impl From<Escalation> for EscalationDto {
             created_at: escalation.created_at,
             resolved_at: escalation.resolved_at,
             resolution: escalation.resolution,
+            reason: escalation.reason,
+            leader_agent_id: escalation.leader_agent_id,
+            deadline_at: escalation.deadline_at,
         }
     }
 }

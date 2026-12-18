@@ -11,6 +11,14 @@ pub struct Ctx {
     pub rejection_threshold: i64,
     /// Where a blocked task returns on resume; required for `resume`.
     pub resume_to: Option<TaskState>,
+    /// Approvals already recorded for the current review request.
+    pub approvals_granted: u32,
+    /// Distinct approvals the review policy requires.
+    pub approvals_required: u32,
+    /// The policy also requires a human approval.
+    pub human_approval_required: bool,
+    /// A human approval exists (prior or the current event).
+    pub human_approved: bool,
 }
 
 impl Default for Ctx {
@@ -19,6 +27,10 @@ impl Default for Ctx {
             rejection_count: 0,
             rejection_threshold: 3,
             resume_to: None,
+            approvals_granted: 0,
+            approvals_required: 1,
+            human_approval_required: false,
+            human_approved: false,
         }
     }
 }
@@ -49,10 +61,20 @@ pub fn next(state: TaskState, event: TaskEvent, ctx: &Ctx) -> Result<TaskState, 
                 S::InProgress
             }
         }
-        (S::InReview, E::Approve) => S::Approved,
+        (S::InReview, E::Approve) => {
+            if ctx.human_approved
+                || (ctx.approvals_granted + 1 >= ctx.approvals_required
+                    && !ctx.human_approval_required)
+            {
+                S::Approved
+            } else {
+                S::InReview
+            }
+        }
         // Merge outcomes refine `approved`; they are recorded as transitions too.
         (S::Approved, E::MergeOk) => S::Approved,
         (S::Approved, E::MergeConflict) => S::InProgress,
+        (S::Approved, E::MergeCheckFailed) => S::InProgress,
         (s, E::BudgetPause | E::ProjectPause | E::Hold) if s != S::Approved && s != S::Blocked => {
             S::Blocked
         }
@@ -72,6 +94,7 @@ mod tests {
             rejection_count: 0,
             rejection_threshold: 3,
             resume_to: Some(TaskState::InProgress),
+            ..Ctx::default()
         }
     }
 
@@ -94,6 +117,7 @@ mod tests {
                     (S::InReview, E::Approve) => Some(S::Approved),
                     (S::Approved, E::MergeOk) => Some(S::Approved),
                     (S::Approved, E::MergeConflict) => Some(S::InProgress),
+                    (S::Approved, E::MergeCheckFailed) => Some(S::InProgress),
                     (S::Blocked, E::Resume) => Some(S::InProgress),
                     (s, E::BudgetPause | E::ProjectPause | E::Hold)
                         if s != S::Approved && s != S::Blocked =>
@@ -150,7 +174,7 @@ mod tests {
             events in prop::collection::vec(any_event(), 0..40),
             threshold in 1i64..6,
         ) {
-            let ctx = Ctx { rejection_count: 0, rejection_threshold: threshold, resume_to: Some(TaskState::Claimed) };
+            let ctx = Ctx { rejection_count: 0, rejection_threshold: threshold, resume_to: Some(TaskState::Claimed), ..Ctx::default() };
             let mut state = TaskState::Pending;
             let mut rejections = 0i64;
             let mut last_ok: Option<TaskEvent> = None;

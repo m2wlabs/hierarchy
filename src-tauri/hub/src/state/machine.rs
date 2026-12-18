@@ -36,6 +36,10 @@ pub struct EventInput {
     /// Reviewer feedback and inspected evidence, stored with the review row.
     pub review_feedback: Option<String>,
     pub inspected_json: Option<String>,
+    /// Policy snapshot and inspected sets recorded with the review row.
+    pub review_policy_snapshot: Option<String>,
+    pub review_evidence_ids_json: Option<String>,
+    pub review_hook_run_ids_json: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -76,6 +80,30 @@ impl Hub {
                 && let Err(err) = crate::cost::retry_pending_enforcement(self, project_id)
             {
                 tracing::warn!(task = %task_id, error = %err, "budget enforcement retry failed");
+            }
+        }
+
+        // before_claim hooks reject the claim with `hook.blocked`; the dry
+        // evaluation records hook_runs before any state change.
+        if event == TaskEvent::Claim
+            && let Some(task) = self.db().read(|conn| repo::get(conn, task_id))?
+            && task.state == TaskState::Pending
+        {
+            let diff = crate::evidence::diff::task_diff_data(self, &task)
+                .ok()
+                .flatten();
+            let report = crate::hooks::engine::check_before_claim(self, &task, diff.as_ref())?;
+            if report.blocked {
+                let message = report
+                    .findings
+                    .first()
+                    .map(|finding| finding.message.clone())
+                    .unwrap_or_else(|| "a before_claim hook blocked the claim".into());
+                return Err(HubError::HookBlocked {
+                    task_id: task_id.to_string(),
+                    findings: report.findings,
+                    message,
+                });
             }
         }
 
@@ -146,6 +174,7 @@ impl Hub {
                     guards::ensure_project_active(tx, &task)?;
                     guards::ensure_dependencies_ready(tx, &task)?;
                     guards::ensure_agent_qualified(tx, &task, actor)?;
+                    guards::ensure_agent_not_excluded(&task, actor)?;
                 }
                 TaskEvent::Start | TaskEvent::PostEvidence => {
                     ensure_agent_mutation(tx, &task, actor, input.fencing_token, now)?;
@@ -154,15 +183,38 @@ impl Hub {
                     ensure_agent_mutation(tx, &task, actor, input.fencing_token, now)?;
                 }
                 TaskEvent::Approve | TaskEvent::Reject => {
-                    guards::ensure_reviewer_eligible(tx, &task, actor)?;
+                    crate::review::policy::ensure_post_review_eligible_in_conn(tx, &task, actor)?;
+                }
+                TaskEvent::Resume if actor.is_agent() => {
+                    let allowed: i64 = tx.query_row(
+                        "SELECT count(*) FROM escalations WHERE task_id = ?1 AND status = 'open'
+                           AND level = 'leader' AND leader_agent_id = ?2",
+                        rusqlite::params![task_id.to_string(), actor.id_str()],
+                        |row| row.get(0),
+                    )?;
+                    if allowed == 0 {
+                        return Err(HubError::Forbidden {
+                            action: "resume".into(),
+                            actor: actor.kind.as_str().to_string(),
+                        });
+                    }
                 }
                 _ => {}
             }
 
+            let review_policy = crate::review::policy::snapshot_policy_for_request(tx, task_id)?;
+            let (approvals_granted, prior_human_approved) =
+                crate::review::policy::approval_progress_in_conn(tx, task_id)?;
+            let human_approved =
+                prior_human_approved || (event == TaskEvent::Approve && actor.is_human());
             let ctx = Ctx {
                 rejection_count: task.rejection_count,
                 rejection_threshold: rejection_threshold(tx)?,
                 resume_to: input.resume_to.or(task.resume_to),
+                approvals_granted,
+                approvals_required: review_policy.approvals_required,
+                human_approval_required: review_policy.require_human_approval,
+                human_approved,
             };
             let to = transitions::next(task.state, event, &ctx).map_err(|err| {
                 HubError::IllegalTransition {
@@ -175,10 +227,12 @@ impl Hub {
             let from = task.state;
             let mut lease_grant: Option<LeaseGrant> = None;
             let mut review_id: Option<crate::ids::ReviewId> = None;
+            let mut opened_escalation: Option<crate::escalation::OpenedEscalation> = None;
             match event {
                 TaskEvent::Claim => {
                     let agent_id = agent_id_of(actor)?;
                     task.assigned_agent_id = Some(agent_id);
+                    task.excluded_agent_id = None;
                     lease_grant = Some(lease::grant_in_tx(tx, task_id, agent_id, now)?);
                     crate::locks::acquire_in_tx(
                         tx,
@@ -220,6 +274,21 @@ impl Hub {
                     // held while it waits for review and merge.
                     crate::locks::set_expiry_in_tx(tx, task_id, None)?;
                 }
+                TaskEvent::ValidationFailed => {
+                    // Close the rejected attempt so its failed evidence is
+                    // never re-validated; the next post starts a fresh attempt
+                    // (and replay detection catches reused checksums).
+                    repo::close_attempt(tx, task_id, "validation_failed", None, None, now)?;
+                    if let Some(agent_id) = task.assigned_agent_id {
+                        repo::open_attempt(
+                            tx,
+                            task_id,
+                            agent_id.to_string().as_str(),
+                            task.base_commit.as_deref(),
+                            now,
+                        )?;
+                    }
+                }
                 TaskEvent::Reject | TaskEvent::Approve => {
                     if event == TaskEvent::Reject {
                         task.rejection_count += 1;
@@ -231,8 +300,9 @@ impl Hub {
                     let id = crate::ids::ReviewId::new();
                     tx.execute(
                         "INSERT INTO reviews
-                            (id, task_id, reviewer_agent_id, decision, feedback, inspected_json, created_at)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                            (id, task_id, reviewer_agent_id, decision, feedback, inspected_json, created_at,
+                             policy_snapshot_json, evidence_ids_json, hook_run_ids_json, actor_type)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
                         rusqlite::params![
                             id.to_string(),
                             task_id.to_string(),
@@ -240,7 +310,11 @@ impl Hub {
                             if event == TaskEvent::Approve { "approved" } else { "rejected" },
                             input.review_feedback,
                             input.inspected_json.clone().unwrap_or_else(|| "[]".to_string()),
-                            now
+                            now,
+                            input.review_policy_snapshot,
+                            input.review_evidence_ids_json.as_deref().unwrap_or("[]"),
+                            input.review_hook_run_ids_json.as_deref().unwrap_or("[]"),
+                            actor.kind.as_str()
                         ],
                     )?;
                     review_id = Some(id);
@@ -258,6 +332,24 @@ impl Hub {
                     task.block_reason = Some("merge_conflict".into());
                     // The lease was released at validation; hand the same agent
                     // a fresh lease so it can rebase and re-submit.
+                    if let Some(agent_id) = task.assigned_agent_id {
+                        lease_grant = Some(lease::grant_in_tx(tx, task_id, agent_id, now)?);
+                        if let Some(grant) = &lease_grant {
+                            crate::locks::set_expiry_in_tx(tx, task_id, Some(grant.expires_at))?;
+                        }
+                        repo::open_attempt(
+                            tx,
+                            task_id,
+                            agent_id.to_string().as_str(),
+                            task.base_commit.as_deref(),
+                            now,
+                        )?;
+                    }
+                }
+                TaskEvent::MergeCheckFailed => {
+                    task.merge_status = MergeStatus::Failed;
+                    task.merge_error = input.reason.clone();
+                    task.block_reason = None;
                     if let Some(agent_id) = task.assigned_agent_id {
                         lease_grant = Some(lease::grant_in_tx(tx, task_id, agent_id, now)?);
                         if let Some(grant) = &lease_grant {
@@ -326,15 +418,13 @@ impl Hub {
             if to == TaskState::Blocked && event == TaskEvent::Reject {
                 task.block_reason = Some("escalated".into());
                 task.resume_to = Some(from);
-                tx.execute(
-                    "INSERT INTO escalations (id, task_id, level, status, created_at)
-                     VALUES (?1, ?2, 'leader', 'open', ?3)",
-                    rusqlite::params![
-                        crate::ids::EscalationId::new().to_string(),
-                        task_id.to_string(),
-                        now
-                    ],
-                )?;
+                opened_escalation = Some(crate::escalation::open_in_tx(
+                    tx,
+                    task_id,
+                    "rejection_threshold",
+                    None,
+                    now,
+                )?);
             }
 
             task.state = to;
@@ -383,21 +473,24 @@ impl Hub {
                 None => AdvanceReport::default(),
             };
 
-            Ok(TaskTransitionResult {
-                task,
-                project_id,
-                plan_version_id,
-                from,
-                to,
-                event,
-                transition_id,
-                advance,
-                lease: lease_grant,
-                review_id,
-            })
+            Ok((
+                TaskTransitionResult {
+                    task,
+                    project_id,
+                    plan_version_id,
+                    from,
+                    to,
+                    event,
+                    transition_id,
+                    advance,
+                    lease: lease_grant,
+                    review_id,
+                },
+                opened_escalation,
+            ))
         });
-        let result = match write_result {
-            Ok(result) => result,
+        let (result, opened_escalation) = match write_result {
+            Ok((result, opened)) => (result, opened),
             Err(err) => {
                 // Compensating note: the worktree exists but the transition did
                 // not commit. Recovery reports orphan worktrees; tie the
@@ -438,6 +531,9 @@ impl Hub {
                     EntityRef::new("task", task_id.to_string()),
                     json!({ "mergeCommit": result.task.merge_commit, "changedFiles": input.changed_files }),
                 ));
+                if let Err(err) = crate::hooks::engine::run_after_complete(self, task_id) {
+                    tracing::warn!(task = %task_id, error = %err, "after_complete hook evaluation failed");
+                }
             }
             TaskEvent::MergeConflict => {
                 self.events().publish(HubEvent::new(
@@ -447,15 +543,22 @@ impl Hub {
                     json!({}),
                 ));
             }
-            TaskEvent::Reject if result.to == TaskState::Blocked => {
-                self.events().publish(HubEvent::new(
-                    now,
-                    "escalation.opened",
-                    EntityRef::new("task", task_id.to_string()),
-                    json!({ "level": "leader" }),
-                ));
-            }
             _ => {}
+        }
+        if let Some(opened) = &opened_escalation {
+            self.events().publish(HubEvent::new(
+                now,
+                "escalation.opened",
+                EntityRef::new("task", task_id.to_string()),
+                json!({
+                    "taskId": task_id.to_string(),
+                    "escalationId": opened.id.to_string(),
+                    "level": opened.level,
+                    "reason": opened.reason,
+                    "leaderAgentId": opened.leader_agent_id,
+                    "deadlineAt": opened.deadline_at,
+                }),
+            ));
         }
 
         if let Some(plan) = result.plan_version_id {

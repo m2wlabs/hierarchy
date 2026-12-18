@@ -56,6 +56,11 @@ fn task_draft(key: &str) -> TaskDraft {
         required_evidence: vec![EvidenceRequirement {
             kind: EvidenceKind::Assertion,
             description: None,
+            command: None,
+            pattern: None,
+            min_count: None,
+            min_width: None,
+            min_height: None,
         }],
         lock_keys: vec![],
         touches_paths: vec![],
@@ -106,6 +111,7 @@ fn setup() -> Fixture {
         schema_version: 1,
         spec_hash: None,
         blueprint_hash: None,
+        hooks: vec![],
         stages: vec![StageDraft {
             name: "Stage".into(),
             description: None,
@@ -164,13 +170,13 @@ fn reviewer_actor(fx: &Fixture) -> Actor {
         .write(|tx| {
             tx.execute(
                 "INSERT INTO agents (id, name, provider, model, tier, declared_capabilities_json, created_at)
-                 VALUES (?1, ?1, 'test', 'test', 'reviewer', '[]', 0)",
+                 VALUES (?1, ?1, 'test', 'test', 'leader', '[]', 0)",
                 [id.to_string()],
             )?;
             Ok(())
         })
         .unwrap();
-    Actor::agent(id.to_string(), Tier::Reviewer)
+    Actor::agent(id.to_string(), Tier::Leader)
 }
 
 fn task(fx: &Fixture, title: &str) -> TaskId {
@@ -241,6 +247,7 @@ fn available_tasks_filters_agent_tier_and_capabilities() {
         schema_version: 1,
         spec_hash: None,
         blueprint_hash: None,
+        hooks: vec![],
         stages: vec![StageDraft {
             name: "Stage".into(),
             description: None,

@@ -11,8 +11,12 @@ publish = false
 test-support = []
 
 [dependencies]
+aes-gcm = "0.10"
+base64 = "0.22"
 getrandom = "0.4"
 globset = "0.4"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+regex = "1"
 hex = "0.4"
 keyring-core = "1"
 rusqlite = { version = "0.44", features = ["bundled-sqlcipher-vendored-openssl"] }

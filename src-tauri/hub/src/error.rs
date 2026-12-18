@@ -52,6 +52,12 @@ pub mod codes {
     pub const AGENT_NOT_FOUND: &str = "agent.not_found";
     pub const AGENT_NAME_TAKEN: &str = "agent.name_taken";
     pub const AUTH_INVALID_TOKEN: &str = "auth.invalid_token";
+    pub const HOOK_BLOCKED: &str = "hook.blocked";
+    pub const REVIEW_LEASE_HELD: &str = "review.lease_held";
+    pub const REVIEW_LEASE_NOT_HELD: &str = "review.lease_not_held";
+    pub const MERGE_CHECK_FAILED: &str = "merge_check_failed";
+    pub const VAULT_CORRUPT: &str = "vault.corrupt";
+    pub const TASK_AGENT_EXCLUDED: &str = "task.agent_excluded";
     pub const INTERNAL: &str = "internal";
 }
 
@@ -143,10 +149,12 @@ pub enum HubError {
     #[error("review for task {task_id} does not match the latest evidence set")]
     ReviewStaleEvidence { task_id: String },
 
-    #[error("task {task_id} is missing required evidence: {missing:?}")]
+    #[error("task {task_id} failed evidence validation: {message}")]
     EvidenceInvalid {
         task_id: String,
         missing: Vec<String>,
+        findings: Vec<crate::evidence::findings::Finding>,
+        message: String,
     },
 
     #[error("escalation not found: {id}")]
@@ -233,6 +241,28 @@ pub enum HubError {
     #[error("the bearer token is missing, unknown or revoked")]
     InvalidToken,
 
+    #[error("hook blocked task {task_id}: {message}")]
+    HookBlocked {
+        task_id: String,
+        findings: Vec<crate::hooks::HookFinding>,
+        message: String,
+    },
+
+    #[error("task {task_id} is being reviewed by {holder}")]
+    ReviewLeaseHeld { task_id: String, holder: String },
+
+    #[error("agent does not hold the review lease for task {task_id}")]
+    ReviewLeaseNotHeld { task_id: String },
+
+    #[error("merge check failed: {reason}")]
+    MergeCheckFailed { reason: String },
+
+    #[error("evidence vault blob is corrupt: {message}")]
+    VaultCorrupt { message: String },
+
+    #[error("agent is excluded from claiming task {task_id}")]
+    AgentExcluded { task_id: String },
+
     #[error("internal error: {message}")]
     Internal { message: String },
 }
@@ -286,6 +316,12 @@ impl HubError {
             HubError::AgentNotFound { .. } => codes::AGENT_NOT_FOUND,
             HubError::AgentNameTaken { .. } => codes::AGENT_NAME_TAKEN,
             HubError::InvalidToken => codes::AUTH_INVALID_TOKEN,
+            HubError::HookBlocked { .. } => codes::HOOK_BLOCKED,
+            HubError::ReviewLeaseHeld { .. } => codes::REVIEW_LEASE_HELD,
+            HubError::ReviewLeaseNotHeld { .. } => codes::REVIEW_LEASE_NOT_HELD,
+            HubError::MergeCheckFailed { .. } => codes::MERGE_CHECK_FAILED,
+            HubError::VaultCorrupt { .. } => codes::VAULT_CORRUPT,
+            HubError::AgentExcluded { .. } => codes::TASK_AGENT_EXCLUDED,
             HubError::KeychainUnavailable { .. } => codes::KEYCHAIN_UNAVAILABLE,
             HubError::KeychainCorrupt { .. } => codes::KEYCHAIN_CORRUPT,
             HubError::KeychainMissingKey { .. } => codes::KEYCHAIN_MISSING_KEY,
@@ -295,7 +331,16 @@ impl HubError {
 
     /// Whether retrying the same operation later may succeed.
     pub fn retryable(&self) -> bool {
-        matches!(self, HubError::DbLocked)
+        matches!(self, HubError::DbLocked | HubError::ReviewLeaseHeld { .. })
+    }
+
+    /// Structured findings carried by validation or hook errors, when any.
+    pub fn findings(&self) -> Option<serde_json::Value> {
+        match self {
+            HubError::EvidenceInvalid { findings, .. } => Some(serde_json::json!(findings)),
+            HubError::HookBlocked { findings, .. } => Some(serde_json::json!(findings)),
+            _ => None,
+        }
     }
 
     pub fn invalid_input(message: impl Into<String>) -> Self {
@@ -317,6 +362,8 @@ struct HubErrorWire<'a> {
     code: &'a str,
     message: String,
     retryable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    findings: Option<serde_json::Value>,
 }
 
 impl Serialize for HubError {
@@ -328,6 +375,7 @@ impl Serialize for HubError {
             code: self.code(),
             message: self.to_string(),
             retryable: self.retryable(),
+            findings: self.findings(),
         }
         .serialize(serializer)
     }
@@ -433,6 +481,25 @@ mod tests {
             HubError::AgentNotFound { id: "x".into() },
             HubError::AgentNameTaken { name: "x".into() },
             HubError::InvalidToken,
+            HubError::HookBlocked {
+                task_id: "x".into(),
+                findings: vec![],
+                message: "x".into(),
+            },
+            HubError::ReviewLeaseHeld {
+                task_id: "x".into(),
+                holder: "y".into(),
+            },
+            HubError::ReviewLeaseNotHeld {
+                task_id: "x".into(),
+            },
+            HubError::MergeCheckFailed { reason: "x".into() },
+            HubError::VaultCorrupt {
+                message: "x".into(),
+            },
+            HubError::AgentExcluded {
+                task_id: "x".into(),
+            },
             HubError::KeychainUnavailable {
                 message: "x".into(),
             },

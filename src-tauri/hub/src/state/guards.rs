@@ -18,13 +18,15 @@ pub fn authorize(actor: &Actor, event: TaskEvent, task: &Task) -> HubResult<()> 
     let allowed = match event {
         E::Claim | E::Start | E::PostEvidence => actor.is_agent(),
         E::Release => actor.is_agent() || actor.is_human(),
-        E::Approve | E::Reject => actor.is_agent(),
-        E::Resume | E::Hold => actor.is_human(),
+        E::Approve | E::Reject => actor.is_agent() || actor.is_human(),
+        E::Resume => actor.is_human() || actor.is_agent() || actor.is_system(),
+        E::Hold => actor.is_human() || actor.is_system(),
         E::LeaseExpired
         | E::ValidationFailed
         | E::ValidationPassed
         | E::MergeOk
         | E::MergeConflict
+        | E::MergeCheckFailed
         | E::BudgetPause
         | E::ProjectPause => actor.is_system(),
     };
@@ -136,23 +138,23 @@ pub fn ensure_lease_holder(task: &Task, actor: &Actor) -> HubResult<()> {
     Ok(())
 }
 
-/// A reviewer must be a reviewer-tier agent who never worked on the task.
+/// A reviewer must be eligible under the effective review policy.
 pub fn ensure_reviewer_eligible(conn: &Connection, task: &Task, actor: &Actor) -> HubResult<()> {
-    let tier = actor.tier.unwrap_or(Tier::Worker);
-    if !tier.meets(Tier::Reviewer) {
-        return Err(HubError::ReviewerNotEligible {
-            task_id: task.id.to_string(),
-            reason: "reviewer tier or higher is required".into(),
-        });
+    if actor.is_human() {
+        return Ok(());
     }
+    let _ = Tier::Reviewer;
+    crate::review::policy::ensure_post_review_eligible_in_conn(conn, task, actor)
+}
 
-    let reviewer = actor.id_str().unwrap_or_default();
-    for worked in repo::agents_who_worked(conn, task.id)? {
-        if worked == reviewer {
-            return Err(HubError::SelfReview {
-                task_id: task.id.to_string(),
-            });
-        }
+/// Agent excluded from claiming after a leader/human reassignment.
+pub fn ensure_agent_not_excluded(task: &Task, actor: &Actor) -> HubResult<()> {
+    if let (Some(excluded), Some(actor_id)) = (task.excluded_agent_id, actor.id_str())
+        && excluded.to_string() == actor_id
+    {
+        return Err(HubError::AgentExcluded {
+            task_id: task.id.to_string(),
+        });
     }
     Ok(())
 }

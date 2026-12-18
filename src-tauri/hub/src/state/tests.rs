@@ -177,8 +177,8 @@ fn worker(hub: &Hub) -> (Actor, AgentId) {
 }
 
 fn reviewer(hub: &Hub) -> Actor {
-    let id = register_agent(hub, Tier::Reviewer, &[]);
-    Actor::agent(id.to_string(), Tier::Reviewer)
+    let id = register_agent(hub, Tier::Leader, &[]);
+    Actor::agent(id.to_string(), Tier::Leader)
 }
 
 #[test]

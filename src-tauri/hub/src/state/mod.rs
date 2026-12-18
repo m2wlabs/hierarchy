@@ -84,6 +84,7 @@ pub enum TaskEvent {
     Approve,
     MergeOk,
     MergeConflict,
+    MergeCheckFailed,
     BudgetPause,
     ProjectPause,
     Hold,
@@ -91,7 +92,7 @@ pub enum TaskEvent {
 }
 
 impl TaskEvent {
-    pub const ALL: [TaskEvent; 15] = [
+    pub const ALL: [TaskEvent; 16] = [
         TaskEvent::Claim,
         TaskEvent::Start,
         TaskEvent::LeaseExpired,
@@ -103,6 +104,7 @@ impl TaskEvent {
         TaskEvent::Approve,
         TaskEvent::MergeOk,
         TaskEvent::MergeConflict,
+        TaskEvent::MergeCheckFailed,
         TaskEvent::BudgetPause,
         TaskEvent::ProjectPause,
         TaskEvent::Hold,
@@ -122,6 +124,7 @@ impl TaskEvent {
             TaskEvent::Approve => "approve",
             TaskEvent::MergeOk => "merge_ok",
             TaskEvent::MergeConflict => "merge_conflict",
+            TaskEvent::MergeCheckFailed => "merge_check_failed",
             TaskEvent::BudgetPause => "budget_pause",
             TaskEvent::ProjectPause => "project_pause",
             TaskEvent::Hold => "hold",
@@ -146,6 +149,7 @@ impl FromStr for TaskEvent {
             "approve" => Ok(TaskEvent::Approve),
             "merge_ok" => Ok(TaskEvent::MergeOk),
             "merge_conflict" => Ok(TaskEvent::MergeConflict),
+            "merge_check_failed" => Ok(TaskEvent::MergeCheckFailed),
             "budget_pause" => Ok(TaskEvent::BudgetPause),
             "project_pause" => Ok(TaskEvent::ProjectPause),
             "hold" => Ok(TaskEvent::Hold),

@@ -69,6 +69,7 @@ pub struct Task {
     pub required_evidence_json: String,
     pub lock_keys_json: String,
     pub touches_paths_json: String,
+    pub excluded_agent_id: Option<AgentId>,
     pub created_at: i64,
     pub updated_at: i64,
 }

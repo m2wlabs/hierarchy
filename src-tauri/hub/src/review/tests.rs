@@ -20,6 +20,7 @@ use crate::tier::Tier;
 
 struct Fixture {
     hub: Hub,
+    clock: Arc<FakeClock>,
     _data: tempfile::TempDir,
     worker: Actor,
     reviewer: Actor,
@@ -37,6 +38,11 @@ fn task_draft(key: &str, kinds: &[EvidenceKind]) -> TaskDraft {
             .map(|kind| EvidenceRequirement {
                 kind: *kind,
                 description: None,
+                command: None,
+                pattern: None,
+                min_count: None,
+                min_width: None,
+                min_height: None,
             })
             .collect(),
         lock_keys: vec![],
@@ -49,9 +55,10 @@ fn setup(tasks: Vec<TaskDraft>) -> Fixture {
     let data = tempfile::tempdir().unwrap();
     let db = Db::open_in_memory(&Secret::new([11u8; 32])).unwrap();
     db.migrate(0).unwrap();
+    let clock = Arc::new(FakeClock::new(1_000));
     let hub = Hub::new(
         db,
-        Arc::new(FakeClock::new(1_000)),
+        clock.clone(),
         Box::new(MemoryStore::new()),
         data.path().to_path_buf(),
     );
@@ -77,6 +84,7 @@ fn setup(tasks: Vec<TaskDraft>) -> Fixture {
         schema_version: 1,
         spec_hash: None,
         blueprint_hash: None,
+        hooks: vec![],
         stages: vec![StageDraft {
             name: "Stage".into(),
             description: None,
@@ -93,11 +101,12 @@ fn setup(tasks: Vec<TaskDraft>) -> Fixture {
     plan::lock(&hub, imported.plan_version_id, "owner").unwrap();
 
     let worker = register_agent(&hub, Tier::Worker);
-    let reviewer = register_agent(&hub, Tier::Reviewer);
+    let reviewer = register_agent(&hub, Tier::Leader);
 
     let _ = imported.plan_version_id;
     Fixture {
         hub,
+        clock,
         _data: data,
         worker,
         reviewer,
@@ -153,14 +162,18 @@ fn start(fx: &Fixture, task: TaskId, token: i64) {
 }
 
 fn post(fx: &Fixture, task: TaskId, token: i64, kind: EvidenceKind) -> HubResult<Evidence> {
-    evidence_store::post_evidence(
-        &fx.hub,
-        task,
-        &fx.worker,
-        token,
-        kind,
-        serde_json::json!({ "output": "proof" }),
-    )
+    let payload = match kind {
+        EvidenceKind::Assertion => serde_json::json!({ "text": "proof" }),
+        EvidenceKind::TestOutput => serde_json::json!({
+            "command": "cargo test",
+            "output": "test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n"
+        }),
+        EvidenceKind::CommandResult => serde_json::json!({ "command": "true", "exit_code": 0 }),
+        EvidenceKind::LogOutput => serde_json::json!({ "output": "line one\nline two" }),
+        EvidenceKind::FileDiff => serde_json::json!({ "files": [] }),
+        EvidenceKind::Screenshot => serde_json::json!({}),
+    };
+    evidence_store::post_evidence(&fx.hub, task, &fx.worker, token, kind, payload)
 }
 
 fn reviews(fx: &Fixture) -> Vec<(String, Option<String>)> {
@@ -283,7 +296,7 @@ fn self_review_is_blocked_and_leaves_no_review_row() {
         &leader,
         token,
         EvidenceKind::Assertion,
-        serde_json::json!({}),
+        serde_json::json!({ "text": "worked on it" }),
     )
     .unwrap();
 
@@ -321,7 +334,15 @@ fn third_rejection_escalates_and_a_human_can_resolve() {
     start(&fx, a, token);
 
     for round in 1..=3 {
-        post(&fx, a, token, EvidenceKind::Assertion).unwrap();
+        evidence_store::post_evidence(
+            &fx.hub,
+            a,
+            &fx.worker,
+            token,
+            EvidenceKind::Assertion,
+            serde_json::json!({ "text": format!("attempt round {round}") }),
+        )
+        .unwrap();
         let rejected = fx
             .hub
             .apply_event(
@@ -393,3 +414,5 @@ fn third_rejection_escalates_and_a_human_can_resolve() {
     .unwrap_err();
     assert_eq!(err.code(), crate::error::codes::ESCALATION_NOT_OPEN);
 }
+
+mod extra;

@@ -322,7 +322,7 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
-fn get_in_conn(conn: &rusqlite::Connection, id: AgentId) -> HubResult<Option<Agent>> {
+pub(crate) fn get_in_conn(conn: &rusqlite::Connection, id: AgentId) -> HubResult<Option<Agent>> {
     let sql = format!("SELECT {COLUMNS} FROM agents WHERE id = ?1");
     Ok(conn
         .query_row(&sql, [id.to_string()], agent_from_row)

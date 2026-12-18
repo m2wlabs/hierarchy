@@ -1,13 +1,20 @@
 //! Evidence records: append-only, checksummed proof that work was done.
 //!
-//! Phase 2 ships the store, the structural validator and the review flow.
-//! Anti-fake content analysis and hooks are Phase 3.
+//! Phase 3 adds the encrypted vault, per-kind validators, parsers and the
+//! anti-fake / hook validation pipeline.
 
 use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
+pub mod diff;
+pub mod findings;
+pub mod parsers;
 pub mod store;
+pub mod validate;
+pub mod vault;
+
+pub use findings::Finding;
 
 /// The kinds of machine-verifiable evidence a task can require.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

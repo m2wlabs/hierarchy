@@ -129,6 +129,11 @@ fn task_draft(key: &str) -> TaskDraft {
         required_evidence: vec![EvidenceRequirement {
             kind: EvidenceKind::Assertion,
             description: None,
+            command: None,
+            pattern: None,
+            min_count: None,
+            min_width: None,
+            min_height: None,
         }],
         lock_keys: vec![],
         touches_paths: vec![],
@@ -141,6 +146,7 @@ fn two_task_plan() -> PlanDraft {
         schema_version: 1,
         spec_hash: None,
         blueprint_hash: None,
+        hooks: vec![],
         stages: vec![StageDraft {
             name: "Stage".into(),
             description: None,
@@ -279,7 +285,7 @@ fn drive_to_approved(
 fn merges_approved_task_and_cleans_up() {
     let fx = setup(two_task_plan());
     let worker = register_agent(&fx.hub, Tier::Worker);
-    let reviewer = register_agent(&fx.hub, Tier::Reviewer);
+    let reviewer = register_agent(&fx.hub, Tier::Leader);
     let task = task_by_title(&fx.hub, "Task a");
     let mut events = fx.hub.events().subscribe();
 
@@ -338,7 +344,7 @@ fn merges_approved_task_and_cleans_up() {
 fn conflicting_merge_returns_task_to_in_progress() {
     let fx = setup(two_task_plan());
     let worker = register_agent(&fx.hub, Tier::Worker);
-    let reviewer = register_agent(&fx.hub, Tier::Reviewer);
+    let reviewer = register_agent(&fx.hub, Tier::Leader);
     let a = task_by_title(&fx.hub, "Task a");
     let b = task_by_title(&fx.hub, "Task b");
 
@@ -382,7 +388,7 @@ fn conflicting_merge_returns_task_to_in_progress() {
 fn non_conflicting_parallel_merges_succeed() {
     let fx = setup(two_task_plan());
     let worker = register_agent(&fx.hub, Tier::Worker);
-    let reviewer = register_agent(&fx.hub, Tier::Reviewer);
+    let reviewer = register_agent(&fx.hub, Tier::Leader);
     let a = task_by_title(&fx.hub, "Task a");
     let b = task_by_title(&fx.hub, "Task b");
 
@@ -397,7 +403,7 @@ fn non_conflicting_parallel_merges_succeed() {
 fn dependents_unlock_only_after_the_merge() {
     let fx = setup(fixture_plan());
     let worker = register_agent(&fx.hub, Tier::Worker);
-    let reviewer = register_agent(&fx.hub, Tier::Reviewer);
+    let reviewer = register_agent(&fx.hub, Tier::Leader);
     let repo_init = task_by_title(&fx.hub, "Initialise repository");
     let ci = task_by_title(&fx.hub, "Add CI pipeline");
 
@@ -430,7 +436,7 @@ fn dependents_unlock_only_after_the_merge() {
 fn diff_and_status_helpers() {
     let fx = setup(two_task_plan());
     let worker = register_agent(&fx.hub, Tier::Worker);
-    let reviewer = register_agent(&fx.hub, Tier::Reviewer);
+    let reviewer = register_agent(&fx.hub, Tier::Leader);
     let task = task_by_title(&fx.hub, "Task a");
     let worktree = drive_to_approved(&fx.hub, task, &worker, &reviewer, "a.txt", "hello");
 
@@ -469,7 +475,7 @@ fn integration_worktree(fx: &Fixture) -> std::path::PathBuf {
 fn merge_failure_is_persisted_and_retryable() {
     let fx = setup(two_task_plan());
     let worker = register_agent(&fx.hub, Tier::Worker);
-    let reviewer = register_agent(&fx.hub, Tier::Reviewer);
+    let reviewer = register_agent(&fx.hub, Tier::Leader);
     let task = task_by_title(&fx.hub, "Task a");
     drive_to_approved(&fx.hub, task, &worker, &reviewer, "a.txt", "hello");
     let mut events = fx.hub.events().subscribe();
@@ -528,7 +534,7 @@ fn merge_failure_is_persisted_and_retryable() {
 fn startup_recovery_retries_failed_merge_and_unlocks_dependents() {
     let fx = setup(fixture_plan());
     let worker = register_agent(&fx.hub, Tier::Worker);
-    let reviewer = register_agent(&fx.hub, Tier::Reviewer);
+    let reviewer = register_agent(&fx.hub, Tier::Leader);
     let repo_init = task_by_title(&fx.hub, "Initialise repository");
     let ci = task_by_title(&fx.hub, "Add CI pipeline");
     drive_to_approved(&fx.hub, repo_init, &worker, &reviewer, "README.md", "hi");
@@ -564,7 +570,7 @@ fn startup_recovery_retries_failed_merge_and_unlocks_dependents() {
 fn crash_between_merge_and_transition_is_idempotent() {
     let fx = setup(two_task_plan());
     let worker = register_agent(&fx.hub, Tier::Worker);
-    let reviewer = register_agent(&fx.hub, Tier::Reviewer);
+    let reviewer = register_agent(&fx.hub, Tier::Leader);
     let a = task_by_title(&fx.hub, "Task a");
     let b = task_by_title(&fx.hub, "Task b");
     drive_to_approved(&fx.hub, a, &worker, &reviewer, "a.txt", "a");
@@ -625,7 +631,7 @@ fn write_failing_hooks(dir: &Path) {
 fn hub_commits_and_merges_ignore_user_signing_and_hooks() {
     let fx = setup(two_task_plan());
     let worker = register_agent(&fx.hub, Tier::Worker);
-    let reviewer = register_agent(&fx.hub, Tier::Reviewer);
+    let reviewer = register_agent(&fx.hub, Tier::Leader);
     let a = task_by_title(&fx.hub, "Task a");
     let b = task_by_title(&fx.hub, "Task b");
     drive_to_approved(&fx.hub, a, &worker, &reviewer, "a.txt", "a");
@@ -771,7 +777,7 @@ fn second_start_and_repeated_worktree_create_are_idempotent() {
 fn paused_project_defers_merge_until_resume() {
     let fx = setup(two_task_plan());
     let worker = register_agent(&fx.hub, Tier::Worker);
-    let reviewer = register_agent(&fx.hub, Tier::Reviewer);
+    let reviewer = register_agent(&fx.hub, Tier::Leader);
     let a = task_by_title(&fx.hub, "Task a");
     drive_to_approved(&fx.hub, a, &worker, &reviewer, "a.txt", "a");
 
@@ -799,3 +805,5 @@ fn paused_project_defers_merge_until_resume() {
     assert_eq!(row.merge_status, crate::task::MergeStatus::Merged);
     assert!(integration_wt.join("a.txt").exists());
 }
+
+mod extra;
