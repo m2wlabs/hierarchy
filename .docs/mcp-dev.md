@@ -207,3 +207,29 @@ Run it with:
 ```bash
 cd src-tauri && cargo test -p hierarchy-hub --test mcp
 ```
+
+
+## Canvas MCP tools (Phase 4 Track C)
+
+Nine tools are registered in `hub/src/mcp/tools.rs` and shared by Tauri commands and the MCP server:
+
+| Tool | Purpose |
+| --- | --- |
+| `canvas_get_graph` | Load blueprint or live scene (nodes, edges, drift, unmapped count, lock state). Optional filters: `graph_kind`, `zoom_level`, `parent_id`, `only_unmapped`. |
+| `canvas_get_unmapped` | List live file nodes with `mapped_state == "unmapped"` (phase-gate work tray). |
+| `canvas_search_icons` | Search curated offline/cached icons; returns metadata for icon selection. |
+| `canvas_upsert_nodes` | Upsert draft blueprint or live nodes (labels, lanes, zoom levels, paths/globs, contracts, icons, states). |
+| `canvas_upsert_edges` | Upsert typed 90-degree edges with ports/direction/waypoints. |
+| `canvas_sync_live_map` | Sync merged `changed_files` into live map file nodes and tasks/agent badges. |
+| `canvas_trace_path` | Trace downstream/upstream/both hops from a node and return diagnostics (cycles, dead ends, orphans, unguarded entrypoints, hotspots). |
+| `canvas_check_drift` | Run the architecture drift engine and return violations/outcome. |
+| `canvas_propose_change_order` | Leader (or human) proposes a formal Change Order against the locked plan; human approval applies it and writes a snapshot. |
+
+Role matrix:
+
+- **Workers:** read-only for both graphs (`canvas_get_graph`, `canvas_get_unmapped`, `canvas_trace_path`, `canvas_check_drift`, icon search). Writes return `Forbidden`.
+- **Leaders:** own Live Codebase Map (`graph_kind: "live"` writes, sync, drift checks); can propose Change Orders for a locked blueprint but cannot apply them.
+- **Human:** owns the Architecture Plan; edits draft blueprint, applies/rejects Change Orders, unpins nodes, uploads SVG icons. Locked blueprint structural writes return `canvas.plan_locked` until amended by Change Order.
+- **Chosen AI in draft co-design:** edits draft blueprint only while unlocked; every write is audited. Live sync after merge upserts file nodes and rechecks drift.
+
+Leader workflow: after `task.merged` files appear, call `canvas_get_unmapped`, organize and connect nodes with `canvas_upsert_nodes` / `canvas_upsert_edges`, call `canvas_check_drift` until clean, then advance the phase. The UI refreshes automatically on `graph.delta` and related graph events. Backend integration test: `phase4_canvas_mcp_tools_enforce_roles_and_file_verification` in `src-tauri/hub/tests/mcp.rs`.

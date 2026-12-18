@@ -927,3 +927,41 @@ attachments, model_used, tokens_in, tokens_out, created_at }`;
 5. Open **Terminal**, run `echo hi`; output streams in the light pane and the
    exit code/duration shows. Run a long command and click **Stop**; it is
    killed and `terminal.killed` is audited.
+
+
+### System Canvas (Track C)
+
+Architecture page (`page === "architecture"`) renders `components/canvas/CanvasPage.tsx` for the active project (empty state only when no project is selected). The viewport is a single `<canvas>` with a pure WebGL2 renderer; DOM/React chrome sits outside it.
+
+Tauri commands and generated DTOs:
+
+- `canvas_graph_load(projectId, graphKind)` -> `GraphSceneDto { project_id, graph_kind, nodes, edges, violations, unmapped_count, plan_locked, plan_version_id }`
+- `canvas_node_upsert(projectId, graphKind, node)` -> `GraphNodeDto`
+- `canvas_node_delete(projectId, graphKind, nodeId)` -> `void`
+- `canvas_node_move_batch(projectId, graphKind, moves, pin?)` -> `GraphNodeDto[]`
+- `canvas_node_unpin(projectId, graphKind, nodeId)` -> `GraphNodeDto`
+- `canvas_edge_upsert(projectId, graphKind, edge)` -> `GraphEdgeDto`
+- `canvas_edge_delete(projectId, graphKind, edgeId)` -> `void`
+- `canvas_edge_set_waypoints(projectId, graphKind, edgeId, waypoints)` -> `GraphEdgeDto`
+- `canvas_auto_layout(projectId, graphKind, respectPins)` -> `GraphNodeDto[]`
+- `canvas_path_trace(projectId, graphKind, startNodeId, direction)` -> `PathTraceDto`
+- `canvas_plan_lock_snapshot(projectId)` -> `string`
+- `canvas_change_order_propose(projectId, rationale, proposal)` -> `{ id, status }`
+- `canvas_change_order_apply(proposalId, approved, reason?)` -> `{ id, status }`
+- `canvas_icon_search(query, category?, allowOnline?)` -> `IconDto[]`
+- `canvas_icon_fetch(library, name)` -> `IconDto`
+- `canvas_icon_upload(name, svgText)` -> `IconDto`
+
+DTOs: `GraphNodeDto`, `GraphEdgeDto`, `GraphViolationDto`, `GraphSceneDto`, `PathTraceDto`, `TraceDiagnosticDto`, `IconDto` in `lib/hub/bindings/`.
+
+Hub events: `graph.delta`, `graph.layout_saved`, `graph.drift_detected`, `graph.drift_resolved`, `graph.plan_locked`, `graph.change_order_proposed`, `graph.change_order_applied`; any `graph.*` event invalidates `canvas`, `projects`, `plan`, `audit` query prefixes.
+
+UI contract and smoke path:
+
+1. Architecture page loads Plan by default; toolbar has mode tabs `Architecture Plan` / `Live Map` / `Overlay`, semantic zoom tag (Z0-Z3), zoom %, unmapped chip, plan-lock tag, theme toggle, Fit, AI Co-Design.
+2. Left tool rail: Select, Pan, Add System Box, Connect, Path Trace, Zoom in/out.
+3. Select tool: click selects (Inspector updates); drag box pins `(x, y)` via `canvas_node_move_batch`; drag interior wire segment nudges and persists `waypoints_json` via `canvas_edge_set_waypoints`; double-click opens a transient rename input (locked blueprint refuses and points to Change Order).
+4. Connect tool: click source then target to upsert a 90-degree edge; Path Trace tool click runs `canvas_path_trace`, highlights visited nodes/wires and lists diagnostics with Focus node.
+5. Inspector: details, label save, Icon picker (search + SVG upload), Unpin, Delete, locked-blueprint "Propose change order", and open drift violations with "Resolve via Change Order". Change Order dialog submits, then Approve & apply or Reject.
+6. Icon picker and AI Co-Design drawer open as overlays inside the canvas stage; Trace panel appears after a path trace.
+7. Vitest coverage: `lib/canvas/canvas.test.ts`, `lib/canvas/benchmark.test.ts`, `components/canvas/canvas.test.tsx` (mode switches, add box, path trace, change order, graph.delta reload, drag pin + rename).
