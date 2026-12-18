@@ -7,6 +7,7 @@ export type ProjectMenuAction = "pin" | "copy" | "settings" | "explorer" | "dele
 
 export type ProjectMenuProps = {
   onAction?: (action: ProjectMenuAction) => void;
+  disabled?: Partial<Record<ProjectMenuAction, string>>;
   className?: string;
 };
 
@@ -23,7 +24,7 @@ const PROJECT_MENU_ITEMS: {
   { id: "delete", icon: "trash", label: "Delete Project" },
 ];
 
-export default function ProjectMenu({ onAction, className = "" }: ProjectMenuProps) {
+export default function ProjectMenu({ onAction, disabled = {}, className = "" }: ProjectMenuProps) {
   return (
     <div
       className={`project-menu${className ? ` ${className}` : ""}`}
@@ -36,6 +37,8 @@ export default function ProjectMenu({ onAction, className = "" }: ProjectMenuPro
           icon={item.icon}
           label={item.label}
           iconTone={item.iconTone}
+          disabled={item.id in disabled}
+          title={disabled[item.id]}
           onClick={() => onAction?.(item.id)}
         />
       ))}

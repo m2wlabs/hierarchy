@@ -7,6 +7,8 @@ import { invoke } from "@tauri-apps/api/core";
 
 import type { AdvanceReportDto } from "./bindings/AdvanceReportDto";
 import type { AgentDto } from "./bindings/AgentDto";
+import type { ArtifactContentDto } from "./bindings/ArtifactContentDto";
+import type { ArtifactDto } from "./bindings/ArtifactDto";
 import type { AuditFilterDto } from "./bindings/AuditFilterDto";
 import type { AuditPageDto } from "./bindings/AuditPageDto";
 import type { BudgetDto } from "./bindings/BudgetDto";
@@ -14,6 +16,9 @@ import type { BudgetInputDto } from "./bindings/BudgetInputDto";
 import type { BudgetUsageDto } from "./bindings/BudgetUsageDto";
 import type { EscalationDto } from "./bindings/EscalationDto";
 import type { EvidenceDto } from "./bindings/EvidenceDto";
+import type { HookDto } from "./bindings/HookDto";
+import type { HookInputDto } from "./bindings/HookInputDto";
+import type { HookRunDto } from "./bindings/HookRunDto";
 import type { ImportedPlanDto } from "./bindings/ImportedPlanDto";
 import type { IntegrityReportDto } from "./bindings/IntegrityReportDto";
 import type { IssuedTokenDto } from "./bindings/IssuedTokenDto";
@@ -25,11 +30,16 @@ import type { PlanVersionDto } from "./bindings/PlanVersionDto";
 import type { PriceRowDto } from "./bindings/PriceRowDto";
 import type { ProjectDto } from "./bindings/ProjectDto";
 import type { RecoveryReportDto } from "./bindings/RecoveryReportDto";
+import type { ReviewPolicyDto } from "./bindings/ReviewPolicyDto";
+import type { ReviewRequestDto } from "./bindings/ReviewRequestDto";
+import type { PolicyExceptionDto } from "./bindings/PolicyExceptionDto";
 import type { TaskDiffDto } from "./bindings/TaskDiffDto";
 import type { TaskDto } from "./bindings/TaskDto";
 import type { TransitionDto } from "./bindings/TransitionDto";
 import type { UsageInputDto } from "./bindings/UsageInputDto";
 import type { UsageOutcomeDto } from "./bindings/UsageOutcomeDto";
+import type { ValidationRunDto } from "./bindings/ValidationRunDto";
+import type { VaultVerifyDto } from "./bindings/VaultVerifyDto";
 import type { VerifyReportDto } from "./bindings/VerifyReportDto";
 import type { WorkspaceDto } from "./bindings/WorkspaceDto";
 import type { WorktreeStatusDto } from "./bindings/WorktreeStatusDto";
@@ -38,18 +48,21 @@ export type HubErrorShape = {
   code: string;
   message: string;
   retryable: boolean;
+  findings?: unknown[];
 };
 
 /** Error returned by the Hub. Match on `code`, never on the message. */
 export class HubError extends Error {
   readonly code: string;
   readonly retryable: boolean;
+  readonly findings: unknown[];
 
   constructor(shape: HubErrorShape) {
     super(shape.message);
     this.name = "HubError";
     this.code = shape.code;
     this.retryable = shape.retryable;
+    this.findings = Array.isArray(shape.findings) ? shape.findings : [];
   }
 
   static from(value: unknown): HubError {
@@ -65,6 +78,7 @@ export class HubError extends Error {
         code: String(shape.code),
         message: String(shape.message),
         retryable: Boolean(shape.retryable),
+        findings: Array.isArray(shape.findings) ? shape.findings : [],
       });
     }
     return new HubError({
@@ -92,7 +106,11 @@ export type EscalationAction =
   | "reset_counter"
   | "reassign"
   | "amend_feedback"
-  | "cancel_hold";
+  | "cancel_hold"
+  | "send_back_with_guidance"
+  | "request_human";
+export type ReviewScope = "workspace" | "project" | "stage" | "phase" | "task";
+export type HookScope = "global" | "plan" | "project" | "stage" | "phase" | "task";
 
 export const hub = {
   // Workspaces ------------------------------------------------------------
@@ -145,6 +163,13 @@ export const hub = {
   projectGet: (id: string) => call<ProjectDto>("project_get", { id }),
   projectResume: (projectId: string) =>
     call<void>("project_resume", { projectId }),
+  projectPause: (projectId: string, reason?: string) =>
+    call<ProjectDto>("project_pause", {
+      projectId,
+      reason: reason ?? null,
+    }),
+  projectReveal: (projectId: string) =>
+    call<void>("project_reveal", { projectId }),
 
   // Plans & stages --------------------------------------------------------
   planImport: (projectId: string, draft: unknown) =>
@@ -193,6 +218,80 @@ export const hub = {
     call<TaskDiffDto>("git_task_diff", { taskId }),
   gitWorktreeStatus: (taskId: string) =>
     call<WorktreeStatusDto>("git_worktree_status", { taskId }),
+  taskGuidance: (taskId: string) =>
+    call<Record<string, unknown>[]>("task_guidance", { taskId }),
+
+  // Phase 3: hooks, validation, review policy, vault ----------------------
+  hooksList: () => call<HookDto[]>("hooks_list"),
+  hookCreate: (input: HookInputDto) =>
+    call<HookDto>("hook_create", { input }),
+  hookUpdate: (id: string, input: HookInputDto) =>
+    call<HookDto>("hook_update", { id, input }),
+  hookToggle: (id: string, enabled: boolean) =>
+    call<HookDto>("hook_toggle", { id, enabled }),
+  hookRuleSchema: (ruleType: string) =>
+    call<Record<string, unknown>>("hook_rule_schema", { ruleType }),
+  hookWaive: (
+    hookId: string,
+    request: {
+      taskId?: string;
+      scope?: string;
+      scopeRef?: string;
+      reason: string;
+    },
+  ) =>
+    call<PolicyExceptionDto>("hook_waive", {
+      hookId,
+      taskId: request.taskId ?? null,
+      scope: request.scope ?? null,
+      scopeRef: request.scopeRef ?? null,
+      reason: request.reason,
+    }),
+  hookRuns: (taskId: string) =>
+    call<HookRunDto[]>("hook_runs", { taskId }),
+  validationRuns: (taskId: string) =>
+    call<ValidationRunDto[]>("validation_runs", { taskId }),
+  reviewPolicyGet: (scope: ReviewScope, scopeRef: string) =>
+    call<ReviewPolicyDto>("review_policy_get", { scope, scopeRef }),
+  reviewPolicySet: (
+    scope: ReviewScope,
+    scopeRef: string,
+    policy: ReviewPolicyDto,
+  ) =>
+    call<ReviewPolicyDto>("review_policy_set", { scope, scopeRef, policy }),
+  reviewPolicyEffective: (taskId: string) =>
+    call<ReviewPolicyDto>("review_policy_effective", { taskId }),
+  reviewReassign: (taskId: string, toAgentId?: string) =>
+    call<ReviewPolicyDto>("review_reassign", {
+      taskId,
+      toAgentId: toAgentId ?? null,
+    }),
+  reviewPin: (taskId: string, agentId?: string) =>
+    call<ReviewPolicyDto>("review_pin", {
+      taskId,
+      agentId: agentId ?? null,
+    }),
+  reviewHumanDecide: (
+    taskId: string,
+    approved: boolean,
+    feedback: string | null,
+    inspected: { id: string; checksum_sha256: string }[],
+  ) =>
+    call<TaskDto>("review_human_decide", {
+      taskId,
+      approved,
+      feedback,
+      inspected,
+    }),
+  reviewRequestsList: () =>
+    call<ReviewRequestDto[]>("review_requests_list"),
+  artifactsList: (taskId: string) =>
+    call<ArtifactDto[]>("artifacts_list", { taskId }),
+  evidenceArtifactRead: (artifactId: string) =>
+    call<ArtifactContentDto>("evidence_artifact_read", { artifactId }),
+  vaultVerify: () => call<VaultVerifyDto>("vault_verify"),
+  evidenceExport: (artifactId: string, path: string) =>
+    call<string>("evidence_export", { artifactId, path }),
 
   // Cost guard ------------------------------------------------------------
   budgetList: () => call<BudgetDto[]>("budget_list"),

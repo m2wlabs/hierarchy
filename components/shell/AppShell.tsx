@@ -11,6 +11,8 @@ import {
 } from "react";
 import SettingsModal from "@/components/settings/SettingsModal";
 import type { SettingsScreenId } from "@/components/settings/settingsData";
+import { HubUnavailable } from "@/components/dashboard/HubStates";
+import { HubProvider, useHub } from "@/lib/hub/react";
 
 type AppShellContextValue = {
   openSettings: (screen?: SettingsScreenId) => void;
@@ -27,7 +29,8 @@ export function useAppShell(): AppShellContextValue {
   return context;
 }
 
-export default function AppShell({ children }: { children: ReactNode }) {
+function AppShellInner({ children }: { children: ReactNode }) {
+  const { available } = useHub();
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsScreen, setSettingsScreen] = useState<SettingsScreenId>("model");
 
@@ -56,6 +59,10 @@ export default function AppShell({ children }: { children: ReactNode }) {
     [openSettings, closeSettings],
   );
 
+  if (!available) {
+    return <HubUnavailable />;
+  }
+
   return (
     <AppShellContext.Provider value={value}>
       {children}
@@ -67,5 +74,13 @@ export default function AppShell({ children }: { children: ReactNode }) {
         />
       ) : null}
     </AppShellContext.Provider>
+  );
+}
+
+export default function AppShell({ children }: { children: ReactNode }) {
+  return (
+    <HubProvider>
+      <AppShellInner>{children}</AppShellInner>
+    </HubProvider>
   );
 }

@@ -5,43 +5,94 @@ import { createPortal } from "react-dom";
 import IconButton from "@/components/ui/IconButton";
 import { TablerIcon, type TablerIconName } from "@/components/ui/Icon";
 import NavItem from "@/components/ui/NavItem";
-import ProjectMenu from "@/components/ui/ProjectMenu";
+import ProjectMenu, { type ProjectMenuAction } from "@/components/ui/ProjectMenu";
 import ScrollArea from "@/components/ui/ScrollArea";
+import { hub } from "@/lib/hub/client";
+import { useHub, useHubQuery } from "@/lib/hub/react";
+import { useHubWorkspace } from "@/lib/hub/react/workspace";
 import { useAppShell } from "./AppShell";
 
-export type LeftSidebarPage = "overview" | "group-chat";
+export type LeftSidebarPage =
+  | "overview"
+  | "group-chat"
+  | "review"
+  | "vault"
+  | "hooks"
+  | "escalations"
+  | "agents"
+  | "audit";
 
 export type LeftSidebarProps = {
   activePage?: LeftSidebarPage;
+  onNavigate?: (page: Exclude<LeftSidebarPage, "group-chat">) => void;
 };
 
 type MainNavEntry = {
-  id: "overview" | "architecture" | "group-chat" | "memory" | "audit-log";
+  id: LeftSidebarPage | "architecture" | "memory";
   label: string;
   icon: TablerIconName;
-  count: number;
+  count?: number;
   href?: string;
 };
 
-const MAIN_NAV: MainNavEntry[] = [
-  { id: "overview", label: "Overview", icon: "dashboard", count: 4, href: "/" },
-  { id: "architecture", label: "Architecture", icon: "sitemap", count: 12 },
-  { id: "group-chat", label: "Group Chat", icon: "messages", count: 6, href: "/group-chat" },
-  { id: "memory", label: "Memory", icon: "brain", count: 24 },
-  { id: "audit-log", label: "Audit Log", icon: "history", count: 128 },
-];
-
-const SESSIONS = [
-  { label: "Casual Greeting", time: "2h", active: true },
-  { label: "Optimizing AI Workflow", time: "4d", active: false },
-  { label: "Casual Greeting", time: "5d", active: false },
-];
-
-export default function LeftSidebar({ activePage = "overview" }: LeftSidebarProps) {
+export default function LeftSidebar({
+  activePage = "overview",
+  onNavigate,
+}: LeftSidebarProps) {
   const { openSettings } = useAppShell();
+  const { available } = useHub();
+  const { workspaces, workspace, projects, project, setWorkspace, setProject } =
+    useHubWorkspace();
   const [menuOpen, setMenuOpen] = useState(false);
   const [menuPos, setMenuPos] = useState({ left: 0, top: 0 });
   const menuButtonRef = useRef<HTMLButtonElement>(null);
+
+  const projectId = project?.id ?? null;
+  const tasksQuery = useHubQuery(
+    `tasks:${projectId ?? "none"}`,
+    () => hub.taskList({ projectId: projectId ?? undefined }),
+    { enabled: available && projectId !== null },
+  );
+  const reviewQuery = useHubQuery(
+    `reviewQueue:${projectId ?? "all"}`,
+    () => hub.reviewQueue(projectId ?? undefined),
+    { enabled: available },
+  );
+  const escalationsQuery = useHubQuery("escalations", () => hub.escalationList(), {
+    enabled: available,
+  });
+  const hooksQuery = useHubQuery("hooks", () => hub.hooksList(), { enabled: available });
+  const auditQuery = useHubQuery("auditCount", () => hub.auditList({}, 1, 0), {
+    enabled: available,
+  });
+
+  const openEscalations = (escalationsQuery.data ?? []).filter(
+    (item) => item.status === "open",
+  );
+
+  const MAIN_NAV: MainNavEntry[] = [
+    {
+      id: "overview",
+      label: "Overview",
+      icon: "dashboard",
+      count: tasksQuery.data?.length,
+      href: undefined,
+    },
+    { id: "architecture", label: "Architecture", icon: "sitemap" },
+    { id: "group-chat", label: "Group Chat", icon: "messages", href: "/group-chat" },
+    { id: "review", label: "Review Queue", icon: "scale", count: reviewQuery.data?.length },
+    { id: "vault", label: "Evidence Vault", icon: "shield-check" },
+    { id: "hooks", label: "Skills & Hooks", icon: "sparkles", count: hooksQuery.data?.length },
+    {
+      id: "escalations",
+      label: "Escalations",
+      icon: "alert-triangle",
+      count: openEscalations.length,
+    },
+    { id: "agents", label: "Agents & Tokens", icon: "key" },
+    { id: "audit", label: "Audit Log", icon: "history", count: auditQuery.data?.total },
+    { id: "memory", label: "Memory", icon: "brain" },
+  ];
 
   const toggleProjectMenu = () => {
     if (menuOpen) {
@@ -79,6 +130,27 @@ export default function LeftSidebar({ activePage = "overview" }: LeftSidebarProp
     };
   }, [menuOpen]);
 
+  const handleProjectAction = async (action: ProjectMenuAction) => {
+    setMenuOpen(false);
+    if (!project) return;
+    if (action === "pin") {
+      await hub.settingsSet("computer", null, "ui.pinned_project_id", project.id).catch(() => {});
+      return;
+    }
+    if (action === "copy") {
+      await navigator.clipboard?.writeText(project.name).catch(() => {});
+      return;
+    }
+    if (action === "settings") {
+      openSettings("workspace");
+      return;
+    }
+    if (action === "explorer") {
+      await hub.projectReveal(project.id).catch(() => {});
+    }
+    // "delete" is disabled: the Hub has no project delete command yet.
+  };
+
   return (
     <aside className="sidebar-left" aria-label="Workspace navigation">
       <ScrollArea className="sidebar-left__scroll">
@@ -92,74 +164,102 @@ export default function LeftSidebar({ activePage = "overview" }: LeftSidebarProp
                 count={item.count}
                 active={item.id === activePage}
                 href={item.href}
+                disabled={item.id === "architecture" || item.id === "memory"}
+                onClick={
+                  item.id === "group-chat" || item.id === "architecture" || item.id === "memory"
+                    ? undefined
+                    : () => onNavigate?.(item.id as Exclude<LeftSidebarPage, "group-chat">)
+                }
               />
             ))}
           </nav>
 
           <div className="sidebar-projects">
             <div className="projects-head">
-              <span className="projects-head__title">Projects</span>
+              <span className="projects-head__title">Workspaces</span>
               <span className="projects-head__action" aria-hidden="true">
                 <TablerIcon name="adjustments" size={14} />
               </span>
             </div>
 
-            <button type="button" className="project-row">
-              <span className="project-row__icon">
-                <TablerIcon name="folder" size={15} />
-              </span>
-              <span className="project-row__label">traderzeye</span>
-            </button>
-            <button type="button" className="project-row">
-              <span className="project-row__icon">
-                <TablerIcon name="folder" size={15} />
-              </span>
-              <span className="project-row__label">Lekkegaan</span>
-            </button>
-
-            <div className="project-row project-row--active">
-              <span className="project-row__icon">
-                <TablerIcon name="folder-filled" size={15} />
-              </span>
-              <span className="project-row__label">aurer</span>
-              <span className="project-row__spacer" />
-              <span className="project-row__actions">
+            {workspaces.length === 0 ? (
+              <p className="projects-head__title" style={{ padding: "4px 8px" }}>
+                No workspaces yet
+              </p>
+            ) : (
+              workspaces.map((item) => (
                 <button
-                  ref={menuButtonRef}
+                  key={item.id}
                   type="button"
-                  className="h-icon-btn h-icon-btn--solid h-icon-btn--pill"
-                  style={{ width: 24, height: 24 }}
-                  aria-label="Project actions"
-                  aria-haspopup="menu"
-                  aria-expanded={menuOpen}
-                  data-project-menu-trigger
-                  onClick={toggleProjectMenu}
+                  className={`project-row${item.id === workspace?.id ? " project-row--active" : ""}`}
+                  aria-pressed={item.id === workspace?.id}
+                  onClick={() => setWorkspace(item.id)}
                 >
-                  <TablerIcon name="dots-vertical" size={16} />
+                  <span className="project-row__icon">
+                    <TablerIcon name="stack-2" size={15} />
+                  </span>
+                  <span className="project-row__label">{item.name}</span>
                 </button>
-                <IconButton icon="plus" label="New session" size={24} radius="pill" iconSize={16} />
-              </span>
+              ))
+            )}
+
+            <div className="projects-head">
+              <span className="projects-head__title">Projects</span>
             </div>
 
-            {SESSIONS.map((session, index) => (
-              <button
-                key={`${session.label}-${index}`}
-                type="button"
-                className={`session-row${session.active ? " session-row--active" : ""}`}
-              >
-                <span className="session-row__indent" aria-hidden="true" />
-                <span className="session-row__label">{session.label}</span>
-                <span className="session-row__spacer" />
-                <span className="session-row__time">{session.time}</span>
-              </button>
-            ))}
-
-            <button type="button" className="project-row">
-              <span className="project-row__icon">
-                <TablerIcon name="folder" size={15} />
-              </span>
-              <span className="project-row__label">traderz-charts</span>
-            </button>
+            {projects.length === 0 ? (
+              <p className="projects-head__title" style={{ padding: "4px 8px" }}>
+                No projects yet
+              </p>
+            ) : (
+              projects.map((item) => {
+                const active = item.id === project?.id;
+                return (
+                  <div
+                    key={item.id}
+                    className={`project-row${active ? " project-row--active" : ""}`}
+                  >
+                    <button
+                      type="button"
+                      className="project-row__label"
+                      style={{ background: "none", border: 0, color: "inherit", textAlign: "left", cursor: "pointer", padding: 0 }}
+                      aria-pressed={active}
+                      onClick={() => setProject(item.id)}
+                    >
+                      {item.name}
+                    </button>
+                    {active ? (
+                      <>
+                        <span className="project-row__spacer" />
+                        <span className="project-row__actions">
+                          <button
+                            ref={menuButtonRef}
+                            type="button"
+                            className="h-icon-btn h-icon-btn--solid h-icon-btn--pill"
+                            style={{ width: 24, height: 24 }}
+                            aria-label="Project actions"
+                            aria-haspopup="menu"
+                            aria-expanded={menuOpen}
+                            data-project-menu-trigger
+                            onClick={toggleProjectMenu}
+                          >
+                            <TablerIcon name="dots-vertical" size={16} />
+                          </button>
+                          <IconButton
+                            icon="plus"
+                            label="New project"
+                            size={24}
+                            radius="pill"
+                            iconSize={16}
+                            onClick={() => onNavigate?.("overview")}
+                          />
+                        </span>
+                      </>
+                    ) : null}
+                  </div>
+                );
+              })
+            )}
           </div>
         </div>
       </ScrollArea>
@@ -178,7 +278,10 @@ export default function LeftSidebar({ activePage = "overview" }: LeftSidebarProp
                 zIndex: 120,
               }}
             >
-              <ProjectMenu onAction={() => setMenuOpen(false)} />
+              <ProjectMenu
+                onAction={(action) => void handleProjectAction(action)}
+                disabled={{ delete: "Deleting projects is not available yet" }}
+              />
             </div>,
             document.body,
           )

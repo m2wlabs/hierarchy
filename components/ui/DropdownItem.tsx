@@ -7,6 +7,7 @@ export type DropdownItemProps = {
   label: string;
   shortcut?: string;
   disabled?: boolean;
+  title?: string;
   onClick?: () => void;
   iconTone?: "default" | "warning";
   className?: string;
@@ -17,6 +18,7 @@ export default function DropdownItem({
   label = "Reassign task",
   shortcut,
   disabled = false,
+  title,
   onClick,
   iconTone = "default",
   className = "",
@@ -27,6 +29,7 @@ export default function DropdownItem({
       role="menuitem"
       className={`h-dropdown-item${className ? ` ${className}` : ""}`}
       disabled={disabled}
+      title={title}
       onClick={onClick}
     >
       <span

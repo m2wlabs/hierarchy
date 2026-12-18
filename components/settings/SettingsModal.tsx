@@ -1,10 +1,8 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import Alert from "@/components/ui/Alert";
 import Button from "@/components/ui/Button";
 import IconButton from "@/components/ui/IconButton";
-import KpiCard from "@/components/ui/KpiCard";
 import NavItem from "@/components/ui/NavItem";
 import ScrollArea from "@/components/ui/ScrollArea";
 import Search from "@/components/ui/Search";
@@ -13,10 +11,9 @@ import { TablerIcon } from "@/components/ui/Icon";
 import {
   SETTINGS_NAV,
   SETTINGS_SCREENS,
-  type SettingsBlock,
   type SettingsScreenId,
 } from "./settingsData";
-import { SettingsRowView } from "./SettingsRows";
+import LiveSettingsPanel from "./LiveSettingsPanel";
 import SettingsSection from "./SettingsSection";
 
 export type SettingsModalProps = {
@@ -24,48 +21,6 @@ export type SettingsModalProps = {
   onSelectScreen: (screen: SettingsScreenId) => void;
   onClose: () => void;
 };
-
-function SettingsBlockView({ block }: { block: SettingsBlock }) {
-  switch (block.kind) {
-    case "kpis":
-      return (
-        <div className="settings-kpis">
-          {block.items.map((item) => (
-            <KpiCard
-              key={item.label}
-              label={item.label}
-              value={item.value}
-              delta={item.delta}
-              foot={item.foot}
-            />
-          ))}
-        </div>
-      );
-    case "alert":
-      return (
-        <div className="settings-block">
-          <Alert tone={block.alert.tone} title={block.alert.title} text={block.alert.text} />
-        </div>
-      );
-    case "section":
-      return (
-        <section className="settings-block" aria-label={block.label}>
-          <h3 className="settings-section-label">{block.label}</h3>
-          {block.rows.map((row, index) => (
-            <SettingsRowView
-              key={`${block.label}-${row.kind}-${row.title}-${index}`}
-              row={row}
-            />
-          ))}
-          {block.alert ? (
-            <Alert tone={block.alert.tone} title={block.alert.title} text={block.alert.text} />
-          ) : null}
-        </section>
-      );
-    default:
-      return null;
-  }
-}
 
 export default function SettingsModal({
   screen,
@@ -166,22 +121,18 @@ export default function SettingsModal({
               {current.tabs ? (
                 <Tabs key={screen} items={current.tabs} ariaLabel={`${current.title} tabs`} />
               ) : null}
-              {current.blocks.map((block, index) => (
-                <SettingsBlockView key={`${screen}-${index}`} block={block} />
-              ))}
+              <LiveSettingsPanel screen={screen} />
             </div>
           </ScrollArea>
 
           <footer className="settings-foot">
-            <span className="settings-foot__note">{current.footerNote}</span>
+            <span className="settings-foot__note">
+              Each row saves directly to the Hub; there is no draft state.
+            </span>
             <span className="settings-foot__spacer" aria-hidden="true" />
             <div className="settings-foot__actions">
-              <Button tone="ghost">Reset to defaults</Button>
               <Button tone="secondary" onClick={onClose}>
-                Cancel
-              </Button>
-              <Button tone="primary" onClick={onClose}>
-                Save changes
+                Close
               </Button>
             </div>
           </footer>
