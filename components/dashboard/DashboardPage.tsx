@@ -13,10 +13,11 @@ import Titlebar, { type RightTab, type RightTabId } from "@/components/shell/Tit
 import RightPane from "@/components/right-pane/RightPane";
 import SessionWorkspace from "@/components/dashboard/SessionWorkspace";
 import AuditLogPage from "@/components/dashboard/AuditLogPage";
+import MemoryPage from "@/components/dashboard/MemoryPage";
 import { SessionPageHeading } from "@/components/session/SessionPrimitives";
 import type { SessionSection } from "@/components/session/SessionNavigationCompact";
 import { HubBlockingError, HubErrorAlert, LoadingLine } from "@/components/dashboard/HubStates";
-import { hub } from "@/lib/hub/client";
+import { hub, HubError } from "@/lib/hub/client";
 import { isBlockingHubError } from "@/lib/hub/react/errors";
 import { useHub, useHubMutation, useHubQuery } from "@/lib/hub/react";
 import { useHubWorkspace } from "@/lib/hub/react/workspace";
@@ -59,17 +60,34 @@ export default function DashboardPage({ initialPage = "new-conversation" }: { in
   const [tabs, setTabs] = useState<RightTab[]>([]);
   const [activeTabId, setActiveTabId] = useState<RightTabId | null>(null);
   const [page, setPage] = useState<LeftSidebarPage>(initialPage);
+  const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [prompt, setPrompt] = useState("");
   const [modelChoice, setModelChoice] = useState("");
   const [policyChoice, setPolicyChoice] = useState("");
   const [branchChoice, setBranchChoice] = useState("");
+  const [sendingPrompt, setSendingPrompt] = useState(false);
+  const [conversationError, setConversationError] = useState<HubError | null>(null);
   const ctx = useHub();
   const { available } = ctx;
   const { workspaces, workspace, projects, project, loading, errorMessage, setWorkspace, setProject } = useHubWorkspace();
   const planId = project?.current_plan_version_id ?? null;
   const planQuery = useHubQuery(`plan:${planId ?? "none"}`, () => hub.planTree(planId ?? ""), { enabled: available && planId !== null });
-  const agentsQuery = useHubQuery("agents", () => hub.agentList(), { enabled: available });
+  const providersQuery = useHubQuery(
+    `providers:${workspace?.id ?? "none"}`,
+    () => hub.providerList(workspace?.id ?? ""),
+    { enabled: available && Boolean(workspace?.id) },
+  );
+  const newConversationModels = (providersQuery.data ?? []).flatMap((provider) =>
+    provider.connected && provider.enabled
+      ? provider.models.map((model) => ({
+          label: `${provider.display_name} · ${model.label ?? model.model_id}`,
+          providerId: provider.id,
+          modelId: model.model_id,
+        }))
+      : [],
+  );
+  const newConversationModelLabels = newConversationModels.map((model) => model.label);
   const reviewPolicyQuery = useHubQuery(`reviewPolicy:project:${project?.id ?? "none"}`, () => hub.reviewPolicyGet("project", project?.id ?? ""), { enabled: available && project !== null });
   const [workspaceName, setWorkspaceName] = useState("");
   const [workspaceError, setWorkspaceError] = useState<string | null>(null);
@@ -145,6 +163,37 @@ export default function DashboardPage({ initialPage = "new-conversation" }: { in
     }
   };
 
+  const sendNewConversation = async () => {
+    const text = prompt.trim();
+    if (!text || !project || sendingPrompt) return;
+    setConversationError(null);
+    setSendingPrompt(true);
+    try {
+      const conversation = await hub.conversationCreate(
+        project.id,
+        "group_chat",
+        text.slice(0, 60) || "New Conversation",
+      );
+      setActiveConversationId(conversation.id);
+      setPrompt("");
+      setPage("chat");
+      await hub.chatSend(
+        conversation.id,
+        text,
+        selectedNewConversationModel
+          ? {
+              providerId: selectedNewConversationModel.providerId,
+              modelId: selectedNewConversationModel.modelId,
+            }
+          : {},
+      );
+    } catch (error) {
+      setConversationError(HubError.from(error));
+    } finally {
+      setSendingPrompt(false);
+    }
+  };
+
   const pickFolder = async () => {
     setPickError(null);
     try {
@@ -164,9 +213,11 @@ export default function DashboardPage({ initialPage = "new-conversation" }: { in
       : null;
   const branchOptions = project ? Array.from(new Set([project.integration_branch, project.base_branch].filter((value): value is string => Boolean(value)))) : [];
   const currentBranch = project?.integration_branch ?? project?.base_branch ?? "No branch";
-  const modelOptions = Array.from(new Set((agentsQuery.data ?? []).map((agent) => `${agent.provider} / ${agent.model}`)));
+  const modelOptions = newConversationModelLabels;
   const policyLabel = reviewPolicyQuery.data ? (reviewPolicyQuery.data.require_human_approval ? "Human approval required" : "Agent review") : "No policy loaded";
-  const modelValue = modelChoice || modelOptions[0] || "No model";
+  const modelValue = modelChoice || modelOptions[0] || "No model connected";
+  const selectedNewConversationModel =
+    newConversationModels.find((model) => model.label === modelValue) ?? null;
   const policyValue = policyChoice || policyLabel;
   const branchValue = branchChoice || currentBranch;
   const paneOpen = rightOpen && (!showLauncher || tabs.length > 0);
@@ -193,6 +244,8 @@ export default function DashboardPage({ initialPage = "new-conversation" }: { in
         <div className="sidebar-slot sidebar-slot--left" data-open={leftOpen}>
           <LeftSidebar
             activePage={page}
+            activeConversationId={activeConversationId}
+            onSelectConversation={(conversationId) => setActiveConversationId(conversationId)}
             onNavigate={(next) => setPage(next)}
             onCreateWorkspace={() => {
               setWorkspaceError(null);
@@ -266,6 +319,10 @@ export default function DashboardPage({ initialPage = "new-conversation" }: { in
                   />
                   <span className="new-conversation__context-spacer" />
                 </div>
+                {conversationError ? <HubErrorAlert error={conversationError} /> : null}
+                {providersQuery.error ? (
+                  <HubErrorAlert error={providersQuery.error} onRetry={providersQuery.refresh} />
+                ) : null}
                 <div className="new-conversation__composer">
                   <div className="new-conversation__prompt-row">
                     <span className="new-conversation__caret" aria-hidden="true" />
@@ -281,7 +338,8 @@ export default function DashboardPage({ initialPage = "new-conversation" }: { in
                     <div className="new-conversation__composer-group">
                       <IconButton icon="plus" label="Add attachment" size={28} iconSize={15} className="new-conversation__plus" />
                       <Select
-                        options={modelOptions.length ? modelOptions : ["No model"]}
+                        options={modelOptions.length ? modelOptions : ["No model connected"]}
+                        disabled={modelOptions.length === 0}
                         value={modelValue}
                         onChange={setModelChoice}
                         className="new-conversation__model-select"
@@ -294,7 +352,17 @@ export default function DashboardPage({ initialPage = "new-conversation" }: { in
                         onChange={setPolicyChoice}
                         className="new-conversation__review-select"
                       />
-                      <IconButton icon="arrow-up" label="Send prompt" size={30} iconSize={15} tone="solid" radius="pill" className="new-conversation__send" disabled />
+                      <IconButton
+                        icon="arrow-up"
+                        label="Send prompt"
+                        size={30}
+                        iconSize={15}
+                        tone="solid"
+                        radius="pill"
+                        className="new-conversation__send"
+                        disabled={!prompt.trim() || sendingPrompt}
+                        onClick={() => void sendNewConversation()}
+                      />
                     </div>
                   </div>
                 </div>
@@ -307,22 +375,26 @@ export default function DashboardPage({ initialPage = "new-conversation" }: { in
               onPage={(next) => setPage(SECTION_TO_PAGE[next])}
               project={project}
               workspace={workspace}
+              conversationId={activeConversationId}
+              onConversationCreated={(conversationId) => setActiveConversationId(conversationId)}
+              externalChatError={conversationError}
               onOpenTask={(id) => { selectTask(id); openTab("review"); }}
             />
           ) : null}
           {page === "audit" ? <AuditLogPage /> : null}
-          {page === "architecture" || page === "memory" ? (
+          {workspace && project && page === "memory" ? <MemoryPage /> : null}
+          {page === "architecture" ? (
             <section className="session-empty">
               <SessionPageHeading
                 eyebrow="WORKSPACE"
-                icon={page === "architecture" ? "sitemap" : "brain"}
-                title={page === "architecture" ? "Architecture" : "Memory"}
+                icon="sitemap"
+                title="Architecture"
                 description="This view is not connected to a Hub data source."
               />
               <EmptyState
-                icon={page === "architecture" ? "sitemap" : "brain"}
+                icon="sitemap"
                 title="Not connected"
-                text={page === "architecture" ? "Architecture graph data is not available from the current Hub API." : "Memory data is not available from the current Hub API."}
+                text="Architecture graph data is not available from the current Hub API."
               />
             </section>
           ) : null}

@@ -27,6 +27,8 @@ export type LeftSidebarProps = {
   onNavigate?: (page: LeftSidebarPage) => void;
   onCreateWorkspace?: () => void;
   onCreateProject?: () => void;
+  activeConversationId?: string | null;
+  onSelectConversation?: (conversationId: string) => void;
 };
 
 const PRIMARY = [
@@ -55,6 +57,8 @@ export default function LeftSidebar({
   onNavigate,
   onCreateWorkspace,
   onCreateProject,
+  activeConversationId = null,
+  onSelectConversation,
 }: LeftSidebarProps) {
   const { openSettings } = useAppShell();
   const { available } = useHub();
@@ -63,6 +67,12 @@ export default function LeftSidebar({
   const [workspacePickerOpen, setWorkspacePickerOpen] = useState(false);
   const [collapsedId, setCollapsedId] = useState<string | null>(null);
   const auditQuery = useHubQuery("auditCount", () => hub.auditList({}, 1, 0), { enabled: available });
+  const conversationsQuery = useHubQuery(
+    `conversations:${project?.id ?? "none"}`,
+    () => hub.conversationList(project?.id ?? ""),
+    { enabled: available && Boolean(project?.id) },
+  );
+  const conversations = conversationsQuery.data ?? [];
   const expandedId = project && collapsedId !== project.id ? project.id : null;
 
   useEffect(() => {
@@ -172,17 +182,39 @@ export default function LeftSidebar({
                     ) : null}
                   </div>
                   {expanded ? (
-                    <button
-                      type="button"
-                      className={`session-row${sessionActive ? " session-row--active" : ""}`}
-                      aria-current={sessionActive ? "page" : undefined}
-                      onClick={() => { setProject(item.id); onNavigate?.("chat"); }}
-                    >
-                      <span className="session-row__indent" aria-hidden="true" />
-                      <span className="session-row__label">Group Chat</span>
-                      <span className="session-row__spacer" />
-                      <span className="session-row__time">{relativeTime(item.updated_at)}</span>
-                    </button>
+                    conversations.length > 0 ? conversations.map((conversation) => {
+                      const selected = active && activeConversationId === conversation.id;
+                      return (
+                        <button
+                          key={conversation.id}
+                          type="button"
+                          className={`session-row${selected && activePage === "chat" ? " session-row--active" : ""}`}
+                          aria-current={selected && activePage === "chat" ? "page" : undefined}
+                          onClick={() => {
+                            setProject(item.id);
+                            onSelectConversation?.(conversation.id);
+                            onNavigate?.("chat");
+                          }}
+                        >
+                          <span className="session-row__indent" aria-hidden="true" />
+                          <span className="session-row__label">{conversation.title || "Group Chat"}</span>
+                          <span className="session-row__spacer" />
+                          <span className="session-row__time">{relativeTime(conversation.updated_at)}</span>
+                        </button>
+                      );
+                    }) : (
+                      <button
+                        type="button"
+                        className={`session-row${sessionActive ? " session-row--active" : ""}`}
+                        aria-current={sessionActive ? "page" : undefined}
+                        onClick={() => { setProject(item.id); onNavigate?.("chat"); }}
+                      >
+                        <span className="session-row__indent" aria-hidden="true" />
+                        <span className="session-row__label">Group Chat</span>
+                        <span className="session-row__spacer" />
+                        <span className="session-row__time">{relativeTime(item.updated_at)}</span>
+                      </button>
+                    )
                   ) : null}
                 </div>
               );

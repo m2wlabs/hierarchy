@@ -788,6 +788,111 @@ function ActiveSessionsAndEscalationsPanel({ projectId }: { projectId: string | 
   );
 }
 
+function MemoryToggle({
+  workspaceId,
+  settingKey,
+  label,
+  hint,
+  fallback,
+}: {
+  workspaceId: string;
+  settingKey: string;
+  label: string;
+  hint: string;
+  fallback: boolean;
+}) {
+  const { available } = useHub();
+  const queryKey = `settings:workspace:${workspaceId}:${settingKey}`;
+  const query = useHubQuery(queryKey, () => hub.settingsGet("workspace", workspaceId, settingKey), {
+    enabled: available,
+  });
+  const save = useHubMutation(async (checked: boolean) => {
+    await hub.settingsSet("workspace", workspaceId, settingKey, checked);
+    return checked;
+  });
+  const value = typeof query.data === "boolean" ? query.data : fallback;
+  return (
+    <div className="s-row s-row--line">
+      <div className="s-row__copy">
+        <span className="s-row__title">{label}</span>
+        <span className="s-row__desc">{hint}</span>
+        {query.error ? <HubErrorAlert error={query.error} onRetry={query.refresh} /> : null}
+        {save.error ? <HubErrorAlert error={save.error} /> : null}
+      </div>
+      <div className="s-row__right">
+        <Switch
+          aria-label={label}
+          checked={value}
+          disabled={save.pending || (query.loading && query.data === undefined)}
+          onChange={(checked) => {
+            void save.run(checked).then((result) => {
+              if (result !== null) query.refresh();
+            });
+          }}
+        />
+      </div>
+    </div>
+  );
+}
+
+function MemoryContextPanel({ activeTab }: { activeTab: number }) {
+  const { workspace } = useHubWorkspace();
+  if (!workspace) {
+    return (
+      <Alert
+        tone="info"
+        title="No workspace selected"
+        text="Select a workspace to edit shared memory settings."
+      />
+    );
+  }
+  if (activeTab === 0) {
+    return (
+      <div className="settings-stack settings-stack--lg">
+        <section className="settings-section" aria-label="Persistent memory">
+          <h3 className="settings-section-label">PERSISTENT MEMORY</h3>
+          <MemoryToggle
+            workspaceId={workspace.id}
+            settingKey="memory.shared"
+            label="Shared memory"
+            hint="Share durable memory across all projects in this workspace."
+            fallback
+          />
+          <MemoryToggle
+            workspaceId={workspace.id}
+            settingKey="memory.auto_extract"
+            label="Auto-extract lessons"
+            hint="Extract a lesson after each approved task (deduplicated per task)."
+            fallback
+          />
+          <MemoryToggle
+            workspaceId={workspace.id}
+            settingKey="memory.user_profile"
+            label="User profile"
+            hint="Let agents read your stated preferences in every chat."
+            fallback
+          />
+          <SettingField
+            scope="workspace"
+            scopeId={workspace.id}
+            settingKey="memory.budget_chars"
+            label="Memory budget (characters)"
+            hint="Maximum size of the shared memory index per project (default 8000)"
+            kind="number"
+          />
+        </section>
+      </div>
+    );
+  }
+  return (
+    <Alert
+      tone="info"
+      title="Context settings use the workspace defaults"
+      text="Only the Persistent memory tab stores live Hub settings in this build."
+    />
+  );
+}
+
 function AppearancePanel({ activeTab }: { activeTab: number }) {
   const { theme, setTheme } = useHub();
   const saveTheme = useHubMutation((next: AppTheme) => setTheme(next));
@@ -854,6 +959,10 @@ export default function LiveSettingsPanel({
 
   if (screen === "appearance" && (activeTab === 0 || activeTab === 1)) {
     return <AppearancePanel activeTab={activeTab} />;
+  }
+
+  if (screen === "memory-context") {
+    return <MemoryContextPanel activeTab={activeTab} />;
   }
 
   if (screen === "workspace") {

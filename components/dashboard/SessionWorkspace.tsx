@@ -1,9 +1,10 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Alert from "@/components/ui/Alert";
 import Button from "@/components/ui/Button";
 import ChatComposer from "@/components/ui/ChatComposer";
+import ChatMessage from "@/components/ui/ChatMessage";
 import EmptyState from "@/components/ui/EmptyState";
 import IconButton from "@/components/ui/IconButton";
 import Input from "@/components/ui/Input";
@@ -29,7 +30,8 @@ import {
 } from "@/components/session/SessionPrimitives";
 import type { ProjectDto } from "@/lib/hub/bindings/ProjectDto";
 import type { WorkspaceDto } from "@/lib/hub/bindings/WorkspaceDto";
-import { hub } from "@/lib/hub/client";
+import { hub, HubError } from "@/lib/hub/client";
+import { subscribe } from "@/lib/hub/events";
 import { useHub, useHubMutation, useHubQuery } from "@/lib/hub/react";
 import { bytesToText, decodeBase64, stateTone } from "@/components/right-pane/rightPaneUtils";
 
@@ -46,22 +48,56 @@ function stateLabel(state: string): "pending" | "claimed" | "in-progress" | "in-
   return stateTone(state);
 }
 
+function chatTime(ms: number): string {
+  return new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
 export default function SessionWorkspace({
   page,
   onPage,
   project,
   workspace,
   onOpenTask,
+  conversationId = null,
+  onConversationCreated,
+  externalChatError = null,
 }: {
   page: SessionSection;
   onPage: (page: SessionSection) => void;
   project: ProjectDto;
   workspace: WorkspaceDto;
   onOpenTask: (taskId: string) => void;
+  conversationId?: string | null;
+  onConversationCreated?: (conversationId: string) => void;
+  externalChatError?: HubError | null;
 }) {
   const { available } = useHub();
   const projectId = project.id;
   const planId = project.current_plan_version_id ?? null;
+  const conversationsQuery = useHubQuery(
+    `conversations:${projectId}`,
+    () => hub.conversationList(projectId),
+    { enabled: available },
+  );
+  const conversations = conversationsQuery.data ?? [];
+  const activeConversation =
+    conversations.find((conversation) => conversation.id === conversationId) ??
+    conversations.find((conversation) => conversation.kind === "group_chat") ??
+    conversations[0] ??
+    null;
+  const activeConversationRef = useRef<string | null>(null);
+  const messagesQuery = useHubQuery(
+    `conversationMessages:${activeConversation?.id ?? "none"}`,
+    () => hub.conversationMessages(activeConversation?.id ?? ""),
+    { enabled: available && Boolean(activeConversation?.id) },
+  );
+  const [streamState, setStreamState] = useState<{ conversationId: string; text: string } | null>(null);
+  const streamingText =
+    streamState && streamState.conversationId === (activeConversation?.id ?? null)
+      ? streamState.text
+      : "";
+  const [sendingMessage, setSendingMessage] = useState(false);
+  const [chatError, setChatError] = useState<HubError | null>(null);
   const tasksQuery = useHubQuery(`tasks:${projectId}`, () => hub.taskList({ projectId }), { enabled: available });
   const hooksQuery = useHubQuery("hooks", () => hub.hooksList(), { enabled: available });
   const agentsQuery = useHubQuery("agents", () => hub.agentList(), { enabled: available });
@@ -97,6 +133,70 @@ export default function SessionWorkspace({
   const exportArtifact = useHubMutation((id: string, path: string) => hub.evidenceExport(id, path));
   const resumeTask = useHubMutation((taskId: string) => hub.taskResume(taskId));
   const retryMerge = useHubMutation((taskId: string) => hub.mergeRetry(taskId));
+
+  useEffect(() => {
+    activeConversationRef.current = activeConversation?.id ?? null;
+  }, [activeConversation?.id]);
+
+  useEffect(() => {
+    if (!available || page !== "Chat") return;
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+    void subscribe("chat.stream_delta", (event) => {
+      if (disposed) return;
+      const data = event.data as { conversation_id?: string; delta?: string } | null;
+      if (!data || data.conversation_id !== activeConversationRef.current) return;
+      const conversation = data.conversation_id;
+      const delta = data.delta;
+      if (typeof delta === "string") {
+        setStreamState((previous) =>
+          previous && previous.conversationId === conversation
+            ? { conversationId: conversation, text: previous.text + delta }
+            : { conversationId: conversation, text: delta },
+        );
+      }
+    })
+      .then((stop) => {
+        if (disposed) stop();
+        else unlisten = stop;
+      })
+      .catch(() => {
+        // Streaming is best effort; the stored reply still arrives on completion.
+      });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [available, page]);
+
+  const sendChatMessage = async (text: string) => {
+    setSendingMessage(true);
+    setChatError(null);
+    setStreamState(null);
+    try {
+      let targetId = activeConversation?.id ?? activeConversationRef.current;
+      if (!targetId) {
+        const conversation = await hub.conversationCreate(
+          projectId,
+          "group_chat",
+          text.slice(0, 60) || "New Conversation",
+        );
+        targetId = conversation.id;
+        activeConversationRef.current = targetId;
+        onConversationCreated?.(targetId);
+        conversationsQuery.refresh();
+      }
+      await hub.chatSend(targetId, text);
+      setStreamState(null);
+      conversationsQuery.refresh();
+      messagesQuery.refresh();
+    } catch (caught) {
+      setChatError(HubError.from(caught));
+      setStreamState(null);
+    } finally {
+      setSendingMessage(false);
+    }
+  };
 
   const tasks = tasksQuery.data ?? [];
   const hooks = hooksQuery.data ?? [];
@@ -191,8 +291,8 @@ export default function SessionWorkspace({
               <section className="session-chat-panel">
                 <header className="session-section-head">
                   <div>
-                    <h2>Agent activity</h2>
-                    <p>Open Chat or Workflow independently for each agent.</p>
+                    <h2>{activeConversation?.title || "Group Chat"}</h2>
+                    <p>Every message is mirrored in this room. Use @name to target one agent.</p>
                   </div>
                   <Tag tone="neutral" className="session-section-head__tag">{agents.length} agents</Tag>
                 </header>
@@ -206,9 +306,71 @@ export default function SessionWorkspace({
                     </div>
                   </>
                 ) : null}
-                <EmptyState icon="messages" title="No conversation messages" text="Conversation history is not available from the Hub yet. Live agents and safety alerts appear here." />
+                {conversationsQuery.error ? (
+                  <HubErrorAlert error={conversationsQuery.error} onRetry={conversationsQuery.refresh} />
+                ) : null}
+                {messagesQuery.error ? (
+                  <HubErrorAlert error={messagesQuery.error} onRetry={messagesQuery.refresh} />
+                ) : null}
+                {chatError ? <HubErrorAlert error={chatError} /> : null}
+                {externalChatError ? <HubErrorAlert error={externalChatError} /> : null}
+                {messagesQuery.loading && !messagesQuery.data ? <LoadingLine label="Loading messages…" /> : null}
+                {(messagesQuery.data ?? []).length === 0 && !streamingText ? (
+                  <EmptyState
+                    icon="messages"
+                    title="No messages yet"
+                    text="Send a message to start the conversation with your agents."
+                  />
+                ) : (
+                  <div className="session-chat-messages" aria-label="Group chat messages">
+                    {(messagesQuery.data ?? []).map((message) => {
+                      const workflowRecord =
+                        message.workflow && typeof message.workflow === "object"
+                          ? (message.workflow as Record<string, unknown>)
+                          : null;
+                      const actionRequest = workflowRecord?.action_request === true;
+                      return message.sender_kind === "human" ? (
+                        <ChatMessage
+                          key={message.id}
+                          role="human"
+                          name={message.sender_name}
+                          time={chatTime(message.created_at)}
+                        >
+                          {message.body}
+                        </ChatMessage>
+                      ) : (
+                        <ChatMessage
+                          key={message.id}
+                          role="agent"
+                          name={message.sender_name}
+                          roleLabel={message.sender_tier ?? message.sender_kind}
+                          time={chatTime(message.created_at)}
+                          chat={message.body}
+                          defaultChatOpen
+                          workflow={actionRequest ? "Agent action request" : undefined}
+                          workflowStatus={actionRequest ? { label: "Request", tone: "in-progress" } : undefined}
+                          steps={message.model_used ? [{ icon: "box", label: message.model_used }] : []}
+                        />
+                      );
+                    })}
+                    {streamingText ? (
+                      <ChatMessage
+                        role="agent"
+                        name="Agent"
+                        roleLabel="streaming"
+                        time="now"
+                        chat={streamingText}
+                        defaultChatOpen
+                      />
+                    ) : null}
+                  </div>
+                )}
                 <div className="session-chat-composer">
-                  <ChatComposer placeholder="Conversation backend is not connected yet" disabled />
+                  <ChatComposer
+                    placeholder="Message the room or @mention an agent…"
+                    disabled={!available || sendingMessage}
+                    onSend={(value) => void sendChatMessage(value)}
+                  />
                 </div>
               </section>
             </>
