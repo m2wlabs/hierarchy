@@ -50,6 +50,9 @@ pub struct RouteContext {
     pub requires_vision: bool,
     pub requires_reasoning: bool,
     pub local_only: bool,
+    /// Optional explicit `(provider_id, model_id)` chosen by the user for one
+    /// request (e.g. a Side Question or Group Chat model picker).
+    pub route_override: Option<(String, String)>,
 }
 
 impl RouteContext {
@@ -64,6 +67,7 @@ impl RouteContext {
             requires_vision: false,
             requires_reasoning: false,
             local_only: false,
+            route_override: None,
         }
     }
 
@@ -99,6 +103,15 @@ impl RouteContext {
 
     pub fn with_local_only(mut self, local_only: bool) -> Self {
         self.local_only = local_only;
+        self
+    }
+
+    pub fn with_route_override(
+        mut self,
+        provider_id: impl Into<String>,
+        model_id: impl Into<String>,
+    ) -> Self {
+        self.route_override = Some((provider_id.into(), model_id.into()));
         self
     }
 }
@@ -301,6 +314,47 @@ fn role_routes(
 
 /// Resolve the ordered `(provider, model)` chain for a role and context.
 pub fn resolve_chain(hub: &Hub, ctx: &RouteContext) -> HubResult<Vec<ResolvedRoute>> {
+    if let Some((provider_id, model_id)) = &ctx.route_override {
+        let provider = resolve_provider(hub, ctx.workspace_id, provider_id)?;
+        if !provider.enabled {
+            return Err(HubError::ProviderNotConfigured {
+                role: ctx.role.as_str().to_string(),
+            });
+        }
+        if ctx.local_only && !provider.local_only_safe {
+            return Err(HubError::ProviderLocalOnlyBlocked {
+                provider_id: provider.id.clone(),
+            });
+        }
+        let now = hub.clock().now_ms();
+        if hub.providers().is_circuit_open(&provider.id, now) {
+            return Err(HubError::ProviderNotConfigured {
+                role: ctx.role.as_str().to_string(),
+            });
+        }
+        let model = resolve_model(hub, &provider.id, model_id)?;
+        let row = TierRouteRow {
+            id: "route_override".into(),
+            scope: "project".into(),
+            scope_ref: ctx
+                .project_id
+                .map(|id| id.to_string())
+                .unwrap_or_else(|| ctx.workspace_id.to_string()),
+            role: ctx.role.as_str().to_string(),
+            priority: 0,
+            provider_id: provider.id.clone(),
+            model_id: model_id.clone(),
+            reasoning_effort: None,
+            context_override: None,
+            allow_cross_provider: true,
+            updated_at: now,
+        };
+        return Ok(vec![ResolvedRoute {
+            route: row,
+            provider,
+            model,
+        }]);
+    }
     let rows = role_routes(hub, ctx.workspace_id, ctx.project_id, ctx.role)?;
     if rows.is_empty() {
         return Err(HubError::ProviderNotConfigured {
@@ -391,7 +445,7 @@ pub async fn stream_completion(
     client: &reqwest::Client,
     ctx: RouteContext,
     request: ModelRequest,
-    sink: &mut dyn FnMut(ModelStreamEvent),
+    sink: &mut (dyn FnMut(ModelStreamEvent) + Send),
 ) -> HubResult<CompletionOutcome> {
     if let Some(project_id) = ctx.project_id {
         let task_id = ctx.task_id;

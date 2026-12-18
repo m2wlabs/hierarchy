@@ -92,6 +92,11 @@ impl AuditEntry {
         self
     }
 
+    pub fn actor(mut self, id: impl Into<String>) -> Self {
+        self.actor_id = Some(id.into());
+        self
+    }
+
     pub fn workspace(mut self, id: WorkspaceId) -> Self {
         self.workspace_id = Some(id);
         self

@@ -230,6 +230,18 @@ id_newtype!(
     /// A review lease.
     ReviewLeaseId
 );
+id_newtype!(
+    /// A chat conversation (Group Chat, Side Question or direct).
+    ConversationId
+);
+id_newtype!(
+    /// One message inside a conversation.
+    MessageId
+);
+id_newtype!(
+    /// A shared memory entry.
+    MemoryId
+);
 
 #[cfg(test)]
 mod tests {

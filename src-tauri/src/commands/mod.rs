@@ -5,6 +5,7 @@
 
 pub mod agents;
 pub mod audit;
+pub mod chat;
 pub mod cost;
 pub mod mcp;
 pub mod phase3;

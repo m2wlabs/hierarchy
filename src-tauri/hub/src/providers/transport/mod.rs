@@ -92,7 +92,7 @@ pub async fn stream_chat(
     client: &reqwest::Client,
     config: &TransportConfig,
     request: &ModelRequest,
-    sink: &mut dyn FnMut(ModelStreamEvent),
+    sink: &mut (dyn FnMut(ModelStreamEvent) + Send),
 ) -> HubResult<TokenUsage> {
     match config.protocol {
         ProviderProtocol::OpenAiChat => openai_chat::stream(client, config, request, sink).await,

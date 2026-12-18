@@ -68,6 +68,9 @@ pub mod codes {
     pub const PROVIDER_UPSTREAM_FAILED: &str = "provider.upstream_failed";
     pub const PROVIDER_OAUTH_FAILED: &str = "provider.oauth_failed";
     pub const PROVIDER_OAUTH_SESSION_NOT_FOUND: &str = "provider.oauth_session_not_found";
+    pub const CONVERSATION_NOT_FOUND: &str = "chat.conversation_not_found";
+    pub const MESSAGE_NOT_FOUND: &str = "chat.message_not_found";
+    pub const MEMORY_NOT_FOUND: &str = "memory.not_found";
     pub const INTERNAL: &str = "internal";
 }
 
@@ -303,6 +306,15 @@ pub enum HubError {
     #[error("provider sign-in session not found: {session_id}")]
     ProviderOAuthSessionNotFound { session_id: String },
 
+    #[error("conversation not found: {id}")]
+    ConversationNotFound { id: String },
+
+    #[error("message not found: {id}")]
+    MessageNotFound { id: String },
+
+    #[error("memory entry not found: {id}")]
+    MemoryNotFound { id: String },
+
     #[error("internal error: {message}")]
     Internal { message: String },
 }
@@ -374,6 +386,9 @@ impl HubError {
             HubError::ProviderOAuthSessionNotFound { .. } => {
                 codes::PROVIDER_OAUTH_SESSION_NOT_FOUND
             }
+            HubError::ConversationNotFound { .. } => codes::CONVERSATION_NOT_FOUND,
+            HubError::MessageNotFound { .. } => codes::MESSAGE_NOT_FOUND,
+            HubError::MemoryNotFound { .. } => codes::MEMORY_NOT_FOUND,
             HubError::KeychainUnavailable { .. } => codes::KEYCHAIN_UNAVAILABLE,
             HubError::KeychainCorrupt { .. } => codes::KEYCHAIN_CORRUPT,
             HubError::KeychainMissingKey { .. } => codes::KEYCHAIN_MISSING_KEY,
@@ -591,6 +606,9 @@ mod tests {
             HubError::ProviderOAuthSessionNotFound {
                 session_id: "x".into(),
             },
+            HubError::ConversationNotFound { id: "x".into() },
+            HubError::MessageNotFound { id: "x".into() },
+            HubError::MemoryNotFound { id: "x".into() },
             HubError::internal("x"),
         ];
         let mut codes: Vec<_> = all.iter().map(|e| e.code()).collect();

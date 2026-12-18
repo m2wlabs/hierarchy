@@ -79,6 +79,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0011_ai_providers",
         sql: include_str!("../../migrations/0011_ai_providers.sql"),
     },
+    Migration {
+        version: 12,
+        name: "0012_conversations_and_memory",
+        sql: include_str!("../../migrations/0012_conversations_and_memory.sql"),
+    },
 ];
 
 /// Bring the database up to date. Safe to call on every start.

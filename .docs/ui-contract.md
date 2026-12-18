@@ -841,3 +841,89 @@ supports_reasoning, reasoning_efforts, supports_prompt_cache, source }`.
    `tier_routes` row is written with priority 0 and `provider.route_changed`
    fires. Add a fallback in **Fallback models**; a 429/5xx on the primary
    falls through and emits `provider.fallback_triggered`.
+
+## Phase 4 Track B commands, DTOs & events
+
+### Conversations & chat
+- `conversation_list(project_id) -> ConversationDto[]`
+- `conversation_create(project_id, kind, title?, task_id?) -> ConversationDto`
+  (`kind`: `group_chat` | `side_question` | `direct`; audited
+  `chat.conversation_created`).
+- `conversation_messages(conversation_id) -> MessageDto[]` (full human-visible
+  transcript; every agent message is mirrored here).
+- `chat_send(conversation_id, body, target_agent_id?, provider_id?, model_id?)
+  -> ChatSendDto { sent, reply }`. Stores the redacted human message, resolves
+  explicit target, `@mention` or highest active tier (`default_agent`), then
+  streams one reply through the Track A router (optional provider/model
+  override for Side Question). Emits `chat.stream_delta` per text delta and
+  `chat.message_created` for stored messages; audits `chat.message_created`.
+  Errors propagate as Hub errors after the human message is persisted.
+- `chat_side_question_promote(conversation_id, message_id) -> MessageDto`:
+  copies a Side Question answer into the latest active `group_chat` (creating
+  one if needed) with `workflow.promoted_from_conversation_id`; audits
+  `chat.side_question_promoted` and emits `chat.message_created`.
+
+DTOs: `ConversationDto { id, project_id, title, kind, task_id, status,
+created_at, updated_at }`; `MessageDto { id, conversation_id, sender_kind,
+sender_id, sender_name, sender_tier, target_agent_id, body, workflow,
+attachments, model_used, tokens_in, tokens_out, created_at }`;
+`ChatSendDto { sent, reply }`.
+
+### Memory
+- `memory_list(workspace_id?, project_id?, scope?, kind?) -> MemoryDto[]`
+- `memory_search(query, workspace_id?, project_id?, scope?, kind?, limit?)
+  -> MemoryDto[]` (FTS5 ranked; increments reuse_count and audits
+  `memory.reused`).
+- `memory_create(input: MemoryInputDto) -> MemoryDto` (redacts secrets/PII;
+  audits `memory.created`, emits `memory.created`). `MemoryInputDto {
+  workspace_id, project_id, task_id, scope, kind, title, body, tags }`.
+- `memory_upvote(memory_id)`, `memory_promote(memory_id)`
+  (`project -> workspace -> global`), `memory_delete(memory_id)`: audit
+  `memory.upvoted` / `memory.promoted` / `memory.deleted` and emit the matching
+  events.
+- `MemoryDto { id, workspace_id, project_id, task_id, scope, kind, title, body,
+  tags, upvotes, reuse_count, created_by, promoted_by, created_at,
+  updated_at }`. `scope`: `project` | `workspace` | `global`; `kind`:
+  `lesson` | `fix` | `failure_pattern` | `verified_solution` | `risk` |
+  `architectural_decision` | `compliance_note` | `policy_exception`.
+- Settings > Memory & Context live toggles: workspace settings
+  `memory.shared`, `memory.auto_extract`, `memory.user_profile` (bool) and
+  `memory.budget_chars` (number).
+
+### Terminal
+- `terminal_run(project_id, shell, command) -> TerminalRunDto { run_id,
+  exit_code, duration_ms, killed, timed_out }`: runs with `cwd = project.repo_path`,
+  clean env, 120 s timeout; streams `terminal.output` events (`{ run_id,
+  stream, text, done, exit_code, duration_ms, killed, timed_out }`, including
+  an immediate `meta` started chunk with `run_id`); audits `terminal.run`.
+  Shells: `pwsh`, `powershell`, `cmd`, `bash`, `bun`.
+- `terminal_kill(run_id) -> bool`: cancels a running command (whole process
+  tree on Windows) and audits `terminal.killed`.
+
+### Track B events
+
+| Kind | Entity | `data` fields | UI reaction |
+| :-- | :-- | :-- | :-- |
+| `chat.conversation_created` | `conversation` | `ConversationDto` | refresh sidebar conversations |
+| `chat.message_created` | `conversation` | `MessageDto` | refresh messages |
+| `chat.stream_delta` | `conversation` | `{ conversation_id, agent_id, delta }` | append streaming text |
+| `memory.created` | `memory` | `MemoryDto` | refresh memory page |
+| `memory.upvoted` | `memory` | `{ id, upvotes }` | refresh memory page |
+| `memory.promoted` | `memory` | `MemoryDto` | refresh memory page |
+| `memory.deleted` | `memory` | `{ id }` | refresh memory page |
+| `terminal.output` | `terminal` | `{ run_id, stream, text, done, exit_code, duration_ms, killed, timed_out }` | append terminal output / finish tab |
+
+### Track B smoke test
+
+1. Open **New Conversation**, pick a connected model, type a prompt and click
+   Send. A real `group_chat` conversation is created, the first reply streams
+   into the session, and the conversation appears in the sidebar.
+2. In **Group Chat**, send `@agent-name` to target one agent. All messages stay
+   visible in the room; `get_messages` over MCP returns the same transcript.
+3. Open **Side Question**, ask a question, watch the streamed answer, click
+   **Promote**, then **Clear**. The answer appears in the Group Chat.
+4. Open **Memory**, search, add a lesson with tags, upvote and promote it; the
+   scope moves from project to workspace. Secrets/emails are redacted.
+5. Open **Terminal**, run `echo hi`; output streams in the light pane and the
+   exit code/duration shows. Run a long command and click **Stop**; it is
+   killed and `terminal.killed` is audited.

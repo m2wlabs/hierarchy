@@ -6,6 +6,7 @@
 pub mod actor;
 pub mod agents;
 pub mod audit;
+pub mod chat;
 pub mod clock;
 pub mod cost;
 pub mod db;
@@ -21,6 +22,7 @@ pub mod lease;
 pub mod locks;
 pub mod logging;
 pub mod mcp;
+pub mod memory;
 pub mod plan;
 pub mod project;
 pub mod providers;
@@ -29,6 +31,7 @@ pub mod security;
 pub mod settings;
 pub mod state;
 pub mod task;
+pub mod terminal;
 pub mod tier;
 pub mod workspace;
 

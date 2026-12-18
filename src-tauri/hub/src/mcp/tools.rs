@@ -27,7 +27,7 @@ use crate::cost::{self, UsageInput};
 use crate::error::{HubError, HubResult};
 use crate::evidence::EvidenceKind;
 use crate::evidence::store as evidence_store;
-use crate::ids::{EvidenceId, PlanVersionId, ProjectId, StageId, TaskId};
+use crate::ids::{ConversationId, EvidenceId, MemoryId, PlanVersionId, ProjectId, StageId, TaskId};
 use crate::state::{EventInput, TaskEvent, TaskState};
 use crate::task::{Task, repo as task_repo};
 
@@ -173,6 +173,53 @@ struct PostReviewArgs {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+struct SendMessageArgs {
+    conversation_id: String,
+    body: String,
+    target_agent_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct GetMessagesArgs {
+    conversation_id: String,
+    limit: Option<i64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct RequestAgentActionArgs {
+    conversation_id: String,
+    target_agent_id: String,
+    body: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct QueryMemoryArgs {
+    query: String,
+    workspace_id: Option<String>,
+    project_id: Option<String>,
+    scope: Option<String>,
+    kind: Option<String>,
+    limit: Option<i64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct PostMemoryArgs {
+    workspace_id: Option<String>,
+    project_id: Option<String>,
+    task_id: Option<String>,
+    scope: String,
+    kind: String,
+    title: String,
+    body: String,
+    tags: Option<Vec<String>>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct UpvoteMemoryArgs {
+    memory_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 struct ReportUsageArgs {
     project_id: String,
     task_id: Option<String>,
@@ -287,6 +334,36 @@ pub fn tool_definitions() -> Vec<Tool> {
             "Phase 2 addition: report token usage for a project/task/stage so the cost guard evaluates budgets.",
             schema_of::<ReportUsageArgs>(),
         ),
+        Tool::new(
+            "send_message",
+            "Send a message into a Group Chat, Side Question or direct conversation as the calling agent. Every message is mirrored into the human-visible transcript; only agents targeted by the message receive it in their private context.",
+            schema_of::<SendMessageArgs>(),
+        ),
+        Tool::new(
+            "get_messages",
+            "List the human-visible messages of a conversation (optionally only the last N).",
+            schema_of::<GetMessagesArgs>(),
+        ),
+        Tool::new(
+            "request_agent_action",
+            "Send a structured action request to another active agent in a conversation. The request is mirrored into the human-visible Group Chat and targeted at that agent only.",
+            schema_of::<RequestAgentActionArgs>(),
+        ),
+        Tool::new(
+            "query_memory",
+            "Search shared memory ranked by BM25, upvotes, reuse and scope priority. Mandatory before claiming or starting work so known pitfalls surface automatically.",
+            schema_of::<QueryMemoryArgs>(),
+        ),
+        Tool::new(
+            "post_memory",
+            "Create a shared memory entry. Secrets and PII are redacted before storage. Scope is project, workspace or global.",
+            schema_of::<PostMemoryArgs>(),
+        ),
+        Tool::new(
+            "upvote_memory",
+            "Upvote a shared memory entry so useful lessons surface higher and can be promoted.",
+            schema_of::<UpvoteMemoryArgs>(),
+        ),
     ]
 }
 
@@ -320,6 +397,50 @@ fn parse_plan_id(raw: &str) -> HubResult<PlanVersionId> {
         field: Some("plan_id".into()),
         message: "not a valid plan version id".into(),
     })
+}
+
+fn parse_conversation_id(raw: &str) -> HubResult<ConversationId> {
+    raw.parse().map_err(|_| HubError::InvalidInput {
+        field: Some("conversation_id".into()),
+        message: "not a valid conversation id".into(),
+    })
+}
+
+fn parse_memory_id(raw: &str) -> HubResult<MemoryId> {
+    raw.parse().map_err(|_| HubError::InvalidInput {
+        field: Some("memory_id".into()),
+        message: "not a valid memory id".into(),
+    })
+}
+
+fn parse_optional_workspace_id(raw: Option<&str>) -> HubResult<Option<crate::ids::WorkspaceId>> {
+    match raw {
+        Some(value) => value.parse().map(Some).map_err(|_| HubError::InvalidInput {
+            field: Some("workspace_id".into()),
+            message: "not a valid workspace id".into(),
+        }),
+        None => Ok(None),
+    }
+}
+
+fn parse_optional_project_id(raw: Option<&str>) -> HubResult<Option<ProjectId>> {
+    match raw {
+        Some(value) => value.parse().map(Some).map_err(|_| HubError::InvalidInput {
+            field: Some("project_id".into()),
+            message: "not a valid project id".into(),
+        }),
+        None => Ok(None),
+    }
+}
+
+fn parse_optional_task_id(raw: Option<&str>) -> HubResult<Option<TaskId>> {
+    match raw {
+        Some(value) => value.parse().map(Some).map_err(|_| HubError::InvalidInput {
+            field: Some("task_id".into()),
+            message: "not a valid task id".into(),
+        }),
+        None => Ok(None),
+    }
 }
 
 fn agent_json(agent: &Agent) -> Value {
@@ -1038,6 +1159,127 @@ fn dispatch(hub: &Hub, authed: &AuthedAgent, tool: &str, args: Value) -> HubResu
                     "error": err.error,
                 })).collect::<Vec<_>>(),
             }))
+        }
+        "send_message" => {
+            let args: SendMessageArgs = parse_args(args)?;
+            let conversation_id = parse_conversation_id(&args.conversation_id)?;
+            let mut input = crate::chat::NewMessage::new(conversation_id, args.body);
+            input.target_agent_id = args.target_agent_id;
+            let message = crate::chat::send_message(hub, input, actor)?;
+            Ok(json!({ "message": crate::chat::message_json(&message) }))
+        }
+        "get_messages" => {
+            let args: GetMessagesArgs = parse_args(args)?;
+            let conversation_id = parse_conversation_id(&args.conversation_id)?;
+            let mut messages = crate::chat::list_messages(hub, conversation_id)?;
+            if let Some(limit) = args.limit {
+                let limit = limit.clamp(1, 500) as usize;
+                if messages.len() > limit {
+                    messages = messages.split_off(messages.len() - limit);
+                }
+            }
+            Ok(json!({
+                "messages": messages.iter().map(crate::chat::message_json).collect::<Vec<_>>(),
+            }))
+        }
+        "request_agent_action" => {
+            let args: RequestAgentActionArgs = parse_args(args)?;
+            let conversation_id = parse_conversation_id(&args.conversation_id)?;
+            let target = crate::chat::resolve_target_agent(hub, Some(&args.target_agent_id), "")?
+                .ok_or_else(|| HubError::InvalidInput {
+                field: Some("target_agent_id".into()),
+                message: "target agent must exist and be active".into(),
+            })?;
+            let mut input = crate::chat::NewMessage::new(conversation_id, args.body);
+            input.target_agent_id = Some(target.to_string());
+            input.workflow =
+                Some(json!({ "action_request": true, "requested_by": actor.id_str() }));
+            let message = crate::chat::send_message(hub, input, actor)?;
+            Ok(json!({ "message": crate::chat::message_json(&message) }))
+        }
+        "query_memory" => {
+            let args: QueryMemoryArgs = parse_args(args)?;
+            let scope = match args
+                .scope
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+            {
+                Some(raw) => Some(raw.parse::<crate::memory::MemoryScope>().map_err(|err| {
+                    HubError::InvalidInput {
+                        field: Some("scope".into()),
+                        message: err,
+                    }
+                })?),
+                None => None,
+            };
+            let kind = match args
+                .kind
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+            {
+                Some(raw) => Some(raw.parse::<crate::memory::MemoryKind>().map_err(|err| {
+                    HubError::InvalidInput {
+                        field: Some("kind".into()),
+                        message: err,
+                    }
+                })?),
+                None => None,
+            };
+            let entries = crate::memory::query_memory(
+                hub,
+                &crate::memory::MemoryQuery {
+                    text: Some(args.query),
+                    workspace_id: parse_optional_workspace_id(args.workspace_id.as_deref())?,
+                    project_id: parse_optional_project_id(args.project_id.as_deref())?,
+                    scope,
+                    kind,
+                    limit: args.limit.map(|value| value.clamp(1, 100) as usize),
+                },
+            )?;
+            Ok(json!({
+                "entries": entries.iter().map(crate::memory::entry_json).collect::<Vec<_>>(),
+            }))
+        }
+        "post_memory" => {
+            let args: PostMemoryArgs = parse_args(args)?;
+            let scope = args
+                .scope
+                .parse::<crate::memory::MemoryScope>()
+                .map_err(|err| HubError::InvalidInput {
+                    field: Some("scope".into()),
+                    message: err,
+                })?;
+            let kind = args
+                .kind
+                .parse::<crate::memory::MemoryKind>()
+                .map_err(|err| HubError::InvalidInput {
+                    field: Some("kind".into()),
+                    message: err,
+                })?;
+            let entry = crate::memory::create_memory(
+                hub,
+                crate::memory::NewMemory {
+                    workspace_id: parse_optional_workspace_id(args.workspace_id.as_deref())?,
+                    project_id: parse_optional_project_id(args.project_id.as_deref())?,
+                    task_id: parse_optional_task_id(args.task_id.as_deref())?,
+                    scope,
+                    kind,
+                    title: args.title,
+                    body: args.body,
+                    tags: args.tags.unwrap_or_default(),
+                    created_by: actor.id_str().map(str::to_string),
+                },
+                actor,
+            )?;
+            Ok(json!({ "entry": crate::memory::entry_json(&entry) }))
+        }
+        "upvote_memory" => {
+            let args: UpvoteMemoryArgs = parse_args(args)?;
+            let memory_id = parse_memory_id(&args.memory_id)?;
+            let entry = crate::memory::upvote_memory(hub, memory_id, actor)?;
+            Ok(json!({ "entry": crate::memory::entry_json(&entry) }))
         }
         other => Err(HubError::InvalidInput {
             field: Some("name".into()),

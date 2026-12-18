@@ -163,6 +163,15 @@ pub fn post_review(
             id: task_id.to_string(),
         })?;
 
+    // Compounding shared memory: extract a project lesson after approval.
+    // Controlled by the workspace `memory.auto_extract` setting (default on).
+    if approved
+        && task.state == TaskState::Approved
+        && let Err(err) = crate::memory::extract_lesson_for_approved_task(hub, task_id)
+    {
+        tracing::warn!(task = %task_id, error = %err, "automatic lesson extraction failed");
+    }
+
     Ok(ReviewOutcome {
         review_id: result
             .review_id

@@ -143,6 +143,30 @@ Phase 3 additions (`check_hooks`, `report_hook_violation`, `claim_review`,
 - `get_review_queue` requires the caller to be a reviewer-tier agent; under
   the default policy (`min_tier = leader`) worker tokens see an empty queue.
 
+Phase 4 Track B additions (conversations, shared memory):
+- `send_message` takes `conversation_id`, `body`, optional `target_agent_id`.
+  Messages are redacted before storage. Every message is mirrored into the
+  human-visible transcript; an agent's private context receives only messages
+  targeted at it, its own messages, and untargeted human messages. Returns
+  `{ message }`.
+- `get_messages` takes `conversation_id`, optional `limit`: returns the full
+  human-visible transcript `{ messages: [...] }`.
+- `request_agent_action` takes `conversation_id`, `target_agent_id`, `body`:
+  sends a targeted message with `workflow.action_request = true`. Returns
+  `{ message }`.
+- `query_memory` takes `query`, optional `workspace_id`, `project_id`, `scope`
+  (`project`|`workspace`|`global`), `kind`, `limit`: BM25 + upvotes + reuse +
+  scope-priority ranking. Each call increments `reuse_count` and audits
+  `memory.reused`. Returns `{ entries }`.
+- `post_memory` takes `scope`, `kind`, `title`, `body`, optional
+  `workspace_id`, `project_id`, `task_id`, `tags`. Secrets and PII (emails,
+  phone numbers, SSNs) are redacted before storage. Returns `{ entry }`.
+- `upvote_memory` takes `memory_id`: increments upvotes and audits
+  `memory.upvoted`. Returns `{ entry }`.
+- Successful task approval (`post_review` approved) automatically extracts a
+  project-scoped lesson from the task when workspace setting
+  `memory.auto_extract` is true (default); one lesson per task.
+
 Evidence `kind` values follow the plan (`command_result`, `test_output`,
 `diff_summary`, `screenshot`, `log_excerpt`, `manual_note`, `file_diff`,
 `assertion`).

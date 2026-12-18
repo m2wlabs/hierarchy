@@ -194,6 +194,19 @@ pub fn run() {
             commands::providers::provider_refresh_models,
             commands::providers::tier_route_list,
             commands::providers::tier_route_set,
+            commands::chat::conversation_list,
+            commands::chat::conversation_create,
+            commands::chat::conversation_messages,
+            commands::chat::chat_send,
+            commands::chat::chat_side_question_promote,
+            commands::chat::memory_list,
+            commands::chat::memory_search,
+            commands::chat::memory_create,
+            commands::chat::memory_upvote,
+            commands::chat::memory_promote,
+            commands::chat::memory_delete,
+            commands::chat::terminal_run,
+            commands::chat::terminal_kill,
         ])
         .run(tauri::generate_context!())
         .expect("error while building tauri application");

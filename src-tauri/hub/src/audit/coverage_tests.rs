@@ -745,6 +745,89 @@ fn every_mutating_service_function_writes_an_audit_row() {
         crate::providers::service::custom_delete(&hub, ws.id, &custom_provider.id).unwrap()
     });
 
+    // Phase 4: chat, memory and terminal (Track B).
+    let group = audited(&hub, "chat::create_conversation (group)", || {
+        crate::chat::create_conversation(
+            &hub,
+            project.id,
+            crate::chat::ConversationKind::GroupChat,
+            Some("Audit group"),
+            None,
+            &human,
+        )
+        .unwrap()
+    });
+    audited(&hub, "chat::send_message (group)", || {
+        crate::chat::send_message(
+            &hub,
+            crate::chat::NewMessage::new(group.id, "Audit message"),
+            &human,
+        )
+        .unwrap()
+    });
+    let side = audited(&hub, "chat::create_conversation (side question)", || {
+        crate::chat::create_conversation(
+            &hub,
+            project.id,
+            crate::chat::ConversationKind::SideQuestion,
+            Some("Audit side"),
+            None,
+            &human,
+        )
+        .unwrap()
+    });
+    let side_answer = audited(&hub, "chat::send_message (side answer)", || {
+        crate::chat::send_message(
+            &hub,
+            crate::chat::NewMessage::new(side.id, "Side answer"),
+            &worker,
+        )
+        .unwrap()
+    });
+    audited(&hub, "chat::side_question_promote", || {
+        crate::chat::side_question_promote(&hub, side.id, side_answer.id, &human).unwrap()
+    });
+    let memory = audited(&hub, "memory::create_memory", || {
+        crate::memory::create_memory(
+            &hub,
+            crate::memory::NewMemory {
+                workspace_id: None,
+                project_id: Some(project.id),
+                task_id: None,
+                scope: crate::memory::MemoryScope::Project,
+                kind: crate::memory::MemoryKind::Lesson,
+                title: "Audit lesson".into(),
+                body: "Remember the audit lesson.".into(),
+                tags: vec!["audit".into()],
+                created_by: None,
+            },
+            &human,
+        )
+        .unwrap()
+    });
+    audited(&hub, "memory::query_memory", || {
+        crate::memory::query_memory(
+            &hub,
+            &crate::memory::MemoryQuery {
+                text: Some("audit".into()),
+                workspace_id: Some(ws.id),
+                project_id: Some(project.id),
+                scope: None,
+                kind: None,
+                limit: None,
+            },
+        )
+        .unwrap()
+    });
+    audited(&hub, "memory::upvote_memory", || {
+        crate::memory::upvote_memory(&hub, memory.id, &human).unwrap()
+    });
+    audited(&hub, "memory::promote_memory", || {
+        crate::memory::promote_memory(&hub, memory.id, &human).unwrap()
+    });
+    audited(&hub, "memory::delete_memory", || {
+        crate::memory::delete_memory(&hub, memory.id, &human).unwrap()
+    });
     // Token revocation.
     audited(&hub, "agents::revoke_token", || {
         agents::revoke_token(&hub, specialist.agent.id).unwrap()

@@ -7,6 +7,9 @@ use hierarchy_lib::commands::agents::{AgentDto, IssuedTokenDto};
 use hierarchy_lib::commands::audit::{
     AuditFilterDto, AuditPageDto, AuditRecordDto, VerifyReportDto,
 };
+use hierarchy_lib::commands::chat::{
+    ChatSendDto, ConversationDto, MemoryDto, MemoryInputDto, MessageDto, TerminalRunDto,
+};
 use hierarchy_lib::commands::cost::{
     BudgetAlertDto, BudgetDto, BudgetEnforcementErrorDto, BudgetInputDto, BudgetUsageDto,
     PriceRowDto, UsageInputDto, UsageOutcomeDto,
@@ -95,4 +98,10 @@ fn export_bindings() {
     RefreshModelsDto::export_all(&cfg).unwrap();
     TierRouteDto::export_all(&cfg).unwrap();
     TierRouteEntryDto::export_all(&cfg).unwrap();
+    ConversationDto::export_all(&cfg).unwrap();
+    MessageDto::export_all(&cfg).unwrap();
+    ChatSendDto::export_all(&cfg).unwrap();
+    MemoryDto::export_all(&cfg).unwrap();
+    MemoryInputDto::export_all(&cfg).unwrap();
+    TerminalRunDto::export_all(&cfg).unwrap();
 }

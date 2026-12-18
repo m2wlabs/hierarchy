@@ -14,7 +14,13 @@ import type { AuditPageDto } from "./bindings/AuditPageDto";
 import type { BudgetDto } from "./bindings/BudgetDto";
 import type { BudgetInputDto } from "./bindings/BudgetInputDto";
 import type { BudgetUsageDto } from "./bindings/BudgetUsageDto";
+import type { ChatSendDto } from "./bindings/ChatSendDto";
 import type { CliHintDto } from "./bindings/CliHintDto";
+import type { ConversationDto } from "./bindings/ConversationDto";
+import type { MemoryDto } from "./bindings/MemoryDto";
+import type { MemoryInputDto } from "./bindings/MemoryInputDto";
+import type { MessageDto } from "./bindings/MessageDto";
+import type { TerminalRunDto } from "./bindings/TerminalRunDto";
 import type { CustomProviderInputDto } from "./bindings/CustomProviderInputDto";
 import type { OAuthStartDto } from "./bindings/OAuthStartDto";
 import type { ProviderSummaryDto } from "./bindings/ProviderSummaryDto";
@@ -142,6 +148,28 @@ export type ProviderTierRole =
   | "browser_subagent"
   | "memory_extractor";
 export type HookScope = "global" | "plan" | "project" | "stage" | "phase" | "task";
+export type ConversationKind = "group_chat" | "side_question" | "direct";
+export type MemoryScope = "project" | "workspace" | "global";
+export type MemoryKind =
+  | "lesson"
+  | "fix"
+  | "failure_pattern"
+  | "verified_solution"
+  | "risk"
+  | "architectural_decision"
+  | "compliance_note"
+  | "policy_exception";
+export type TerminalShell = "pwsh" | "powershell" | "cmd" | "bash" | "bun";
+export type TerminalOutputEvent = {
+  run_id: string;
+  stream: "stdout" | "stderr" | string;
+  text: string;
+  done: boolean;
+  exit_code: number | null;
+  duration_ms: number | null;
+  killed: boolean;
+  timed_out: boolean;
+};
 
 export const hub = {
   // Workspaces ------------------------------------------------------------
@@ -416,6 +444,89 @@ export const hub = {
       role,
       chain,
     }),
+
+  // Phase 4 Track B: conversations, memory, terminal ----------------------
+  conversationList: (projectId: string) =>
+    call<ConversationDto[]>("conversation_list", { projectId }),
+  conversationCreate: (
+    projectId: string,
+    kind: ConversationKind,
+    title?: string,
+    taskId?: string,
+  ) =>
+    call<ConversationDto>("conversation_create", {
+      projectId,
+      kind,
+      title: title ?? null,
+      taskId: taskId ?? null,
+    }),
+  conversationMessages: (conversationId: string) =>
+    call<MessageDto[]>("conversation_messages", { conversationId }),
+  chatSend: (
+    conversationId: string,
+    body: string,
+    options: {
+      targetAgentId?: string;
+      providerId?: string;
+      modelId?: string;
+    } = {},
+  ) =>
+    call<ChatSendDto>("chat_send", {
+      conversationId,
+      body,
+      targetAgentId: options.targetAgentId ?? null,
+      providerId: options.providerId ?? null,
+      modelId: options.modelId ?? null,
+    }),
+  chatSideQuestionPromote: (conversationId: string, messageId: string) =>
+    call<MessageDto>("chat_side_question_promote", {
+      conversationId,
+      messageId,
+    }),
+  memoryList: (
+    filter: {
+      workspaceId?: string;
+      projectId?: string;
+      scope?: MemoryScope;
+      kind?: MemoryKind;
+    } = {},
+  ) =>
+    call<MemoryDto[]>("memory_list", {
+      workspaceId: filter.workspaceId ?? null,
+      projectId: filter.projectId ?? null,
+      scope: filter.scope ?? null,
+      kind: filter.kind ?? null,
+    }),
+  memorySearch: (
+    query: string,
+    filter: {
+      workspaceId?: string;
+      projectId?: string;
+      scope?: MemoryScope;
+      kind?: MemoryKind;
+      limit?: number;
+    } = {},
+  ) =>
+    call<MemoryDto[]>("memory_search", {
+      query,
+      workspaceId: filter.workspaceId ?? null,
+      projectId: filter.projectId ?? null,
+      scope: filter.scope ?? null,
+      kind: filter.kind ?? null,
+      limit: filter.limit ?? null,
+    }),
+  memoryCreate: (input: MemoryInputDto) =>
+    call<MemoryDto>("memory_create", { input }),
+  memoryUpvote: (memoryId: string) =>
+    call<MemoryDto>("memory_upvote", { memoryId }),
+  memoryPromote: (memoryId: string) =>
+    call<MemoryDto>("memory_promote", { memoryId }),
+  memoryDelete: (memoryId: string) =>
+    call<void>("memory_delete", { memoryId }),
+  terminalRun: (projectId: string, shell: TerminalShell, command: string) =>
+    call<TerminalRunDto>("terminal_run", { projectId, shell, command }),
+  terminalKill: (runId: string) =>
+    call<boolean>("terminal_kill", { runId }),
 
   // Audit & diagnostics ---------------------------------------------------
   auditList: (filter: Partial<AuditFilterDto> = {}, limit = 100, offset = 0) =>

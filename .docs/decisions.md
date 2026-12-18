@@ -753,3 +753,50 @@ to the owner instead of being decided here.
   into `LiveSettingsPanel`; `HierarchySettingsPanel` provider/model overrides
   are live Selects fed by `provider_list` with an "Inherit tier default"
   option.
+
+## P4-B Conversations, memory & terminal
+
+- **Module layout:** chat, memory and terminal live in `hub/src/chat.rs`,
+  `hub/src/memory.rs` and `hub/src/terminal.rs` (single-file modules with the
+  same public services as the blueprint's directory layout). MCP tools and
+  Tauri commands call these services; the Tauri command file is
+  `src-tauri/src/commands/chat.rs` for all Track B commands.
+- **Isolated context:** `build_agent_context` includes messages where
+  `target_agent_id == agent`, `sender_id == agent`, or (`target_agent_id` is
+  NULL and `sender_kind = 'human'`), plus a bounded shared-memory and task
+  context. `list_messages` (UI and `get_messages`) always returns the full
+  human-visible transcript.
+- **Plain human sends:** `chat_send` without an explicit target or `@mention`
+  keeps the message untargeted (so every agent sees it) and replies with the
+  highest active tier (`default_agent`). Side Question uses an explicit
+  provider/model override (`RouteContext.route_override`).
+- **Memory kinds** match migration `0012`: `lesson`, `fix`,
+  `failure_pattern`, `verified_solution`, `risk`, `architectural_decision`,
+  `compliance_note`, `policy_exception`. FTS5 uses an external-content table
+  `memory_fts` with insert/update/delete sync triggers; search ranks with
+  `-bm25 + upvotes*0.75 + reuse*0.35 + scope_rank`. Redaction reuses
+  `hooks::secrets::redact` plus email/phone/SSN regexes before every write.
+- **Auto-extraction:** after an approved review, `post_review` extracts one
+  project-scoped `lesson` (deduplicated per `task_id`) when workspace
+  `memory.auto_extract` is true; failures log a warning and never fail the
+  review.
+- **Terminal:** runs in-process in the Hub crate with `tokio::process`, clean
+  environment whitelist, `cwd = project.repo_path`, 120 s timeout, chunked
+  `terminal.output` events (including an immediate `meta` started event with
+  the run id for Stop), and audit rows `terminal.run`/`terminal.killed`.
+  On Windows the whole process tree is killed with `taskkill /T /F` because
+  `cmd.exe` can leave a child holding stdout open. Shells: `pwsh`,
+  `powershell`, `cmd`, `bash`, `bun`.
+- **Track B UI:** `New Conversation` creates a real `group_chat` and streams
+  the first reply into `SessionWorkspace`; `LeftSidebar` lists project
+  conversations; `SideQuestionPane` streams with a live model selector and
+  promotes answers; `MemoryPage` adds FTS search, scope tabs, kind filter,
+  add/upvote/promote; Settings > Memory & Context edits workspace settings
+  (`memory.shared`, `memory.auto_extract`, `memory.user_profile`,
+  `memory.budget_chars`). `TerminalPane` has multi-tab shells, command
+  history, Clear/Stop and exit/duration readout.
+- **Events & invalidation:** `chat.conversation_created`,
+  `chat.message_created`, `chat.stream_delta`, `memory.created`,
+  `memory.upvoted`, `memory.promoted`, `memory.deleted`, `terminal.output`.
+  Invalidation prefixes: `chat.` -> conversations/messages/audit, `memory.` ->
+  memory/audit, `terminal.` -> none (streamed directly).

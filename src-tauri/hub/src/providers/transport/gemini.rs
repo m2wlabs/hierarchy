@@ -21,7 +21,7 @@ pub async fn stream(
     client: &reqwest::Client,
     config: &TransportConfig,
     request: &ModelRequest,
-    sink: &mut dyn FnMut(ModelStreamEvent),
+    sink: &mut (dyn FnMut(ModelStreamEvent) + Send),
 ) -> HubResult<TokenUsage> {
     let url = format!(
         "{}/models/{}:streamGenerateContent?alt=sse",

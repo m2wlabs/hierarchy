@@ -323,6 +323,12 @@ async fn full_lifecycle_over_mcp_merges_and_unlocks_dependent() {
         "get_escalations",
         "resolve_escalation",
         "report_usage",
+        "send_message",
+        "get_messages",
+        "request_agent_action",
+        "query_memory",
+        "post_memory",
+        "upvote_memory",
     ] {
         assert!(
             names.contains(&expected),
@@ -1267,5 +1273,161 @@ async fn phase3_validation_hooks_reviewer_change_and_merge_over_mcp() {
     worker.cancel().await.ok();
     reviewer.cancel().await.ok();
     reviewer2.cancel().await.ok();
+    fx.manager.stop(&fx.hub).await.unwrap();
+}
+
+#[tokio::test]
+async fn phase4_chat_and_memory_mcp_tools_respect_isolation_and_redaction() {
+    use hierarchy_hub::actor::Actor;
+    use hierarchy_hub::chat::{self, ConversationKind};
+
+    let fx = setup().await;
+    let worker = connect(&fx.url, &fx.worker_token).await;
+    let worker2 = connect(&fx.url, &fx.worker2_token).await;
+    let reviewer = connect(&fx.url, &fx.reviewer_token).await;
+
+    let (is_error, registered) = call(&worker, "register_agent", json!({})).await;
+    assert!(!is_error, "{registered}");
+    let worker_agent_id = registered["id"].as_str().unwrap().to_string();
+    let (is_error, registered2) = call(&worker2, "register_agent", json!({})).await;
+    assert!(!is_error, "{registered2}");
+    let worker2_agent_id = registered2["id"].as_str().unwrap().to_string();
+    let (is_error, registered_reviewer) = call(&reviewer, "register_agent", json!({})).await;
+    assert!(!is_error, "{registered_reviewer}");
+    let reviewer_agent_id = registered_reviewer["id"].as_str().unwrap().to_string();
+
+    let conversation = chat::create_conversation(
+        &fx.hub,
+        fx.project_id,
+        ConversationKind::GroupChat,
+        Some("Phase 4 group"),
+        None,
+        &Actor::human(),
+    )
+    .unwrap();
+    let conversation_id = conversation.id.to_string();
+
+    // Targeted message with a secret: stored redacted, mirrored to everyone,
+    // but only the targeted agent and the sender see it in private context.
+    let (is_error, sent) = call(
+        &worker,
+        "send_message",
+        json!({
+            "conversation_id": conversation_id,
+            "target_agent_id": worker2_agent_id,
+            "body": "Task note for worker-2 sk_test_aaaaaaaaaaaaaaaaaaaa"
+        }),
+    )
+    .await;
+    assert!(!is_error, "{sent}");
+    assert_eq!(sent["message"]["target_agent_id"], worker2_agent_id);
+    let stored_body = sent["message"]["body"].as_str().unwrap();
+    assert!(!stored_body.contains("sk_test_"), "{stored_body}");
+    assert!(stored_body.contains("Task note"), "{stored_body}");
+
+    let (is_error, action) = call(
+        &worker,
+        "request_agent_action",
+        json!({
+            "conversation_id": conversation_id,
+            "target_agent_id": worker2_agent_id,
+            "body": "Please verify the fixture"
+        }),
+    )
+    .await;
+    assert!(!is_error, "{action}");
+    assert_eq!(action["message"]["workflow"]["action_request"], true);
+
+    // Human-visible transcript shows every message to any reader.
+    let (is_error, visible) = call(
+        &reviewer,
+        "get_messages",
+        json!({ "conversation_id": conversation_id, "limit": 10 }),
+    )
+    .await;
+    assert!(!is_error, "{visible}");
+    assert_eq!(visible["messages"].as_array().unwrap().len(), 2);
+
+    // Private context: worker-2 sees both targeted messages; the reviewer sees neither.
+    let worker2_agent = worker2_agent_id.parse().unwrap();
+    let reviewer_agent = reviewer_agent_id.parse().unwrap();
+    let worker_agent = worker_agent_id.parse().unwrap();
+    let worker2_ctx = chat::build_agent_context(&fx.hub, conversation.id, worker2_agent).unwrap();
+    assert_eq!(worker2_ctx.messages.len(), 2);
+    let reviewer_ctx = chat::build_agent_context(&fx.hub, conversation.id, reviewer_agent).unwrap();
+    assert!(
+        reviewer_ctx.messages.is_empty(),
+        "{:?}",
+        reviewer_ctx.messages
+    );
+    let worker_ctx = chat::build_agent_context(&fx.hub, conversation.id, worker_agent).unwrap();
+    assert_eq!(worker_ctx.messages.len(), 2, "sender sees own messages");
+
+    // Shared memory: redacts PII/secrets, FTS search, upvotes.
+    let (is_error, posted) = call(
+        &worker,
+        "post_memory",
+        json!({
+            "project_id": fx.project_id.to_string(),
+            "scope": "project",
+            "kind": "lesson",
+            "title": "Lockfile trap sk_test_bbbbbbbbbbbbbbbbbbbb",
+            "body": "Run bun install before build. Contact alice@example.com or 555-123-4567.",
+            "tags": ["build", "gotcha"]
+        }),
+    )
+    .await;
+    assert!(!is_error, "{posted}");
+    let entry = &posted["entry"];
+    assert_eq!(entry["scope"], "project");
+    assert!(!entry["title"].as_str().unwrap().contains("sk_test_"));
+    assert!(
+        !entry["body"]
+            .as_str()
+            .unwrap()
+            .contains("alice@example.com")
+    );
+    assert!(!entry["body"].as_str().unwrap().contains("555-123-4567"));
+    let memory_id = entry["id"].as_str().unwrap().to_string();
+
+    let (is_error, found) = call(
+        &reviewer,
+        "query_memory",
+        json!({
+            "query": "lockfile",
+            "project_id": fx.project_id.to_string(),
+            "scope": "project",
+            "kind": "lesson"
+        }),
+    )
+    .await;
+    assert!(!is_error, "{found}");
+    let entries = found["entries"].as_array().unwrap();
+    assert!(!entries.is_empty(), "FTS should find the lesson: {found}");
+    assert_eq!(entries[0]["id"], memory_id);
+    assert!(entries[0]["reuse_count"].as_i64().unwrap() >= 1);
+
+    let (is_error, upvoted) =
+        call(&worker2, "upvote_memory", json!({ "memory_id": memory_id })).await;
+    assert!(!is_error, "{upvoted}");
+    assert_eq!(upvoted["entry"]["upvotes"], 1);
+
+    let (is_error, missing) = call(
+        &worker,
+        "post_memory",
+        json!({
+            "scope": "project",
+            "kind": "lesson",
+            "title": "No project",
+            "body": "Must fail closed"
+        }),
+    )
+    .await;
+    assert!(is_error, "{missing}");
+    assert_eq!(error_code(&missing), "input.invalid");
+
+    worker.cancel().await.ok();
+    worker2.cancel().await.ok();
+    reviewer.cancel().await.ok();
     fx.manager.stop(&fx.hub).await.unwrap();
 }

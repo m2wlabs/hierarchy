@@ -76,6 +76,14 @@ export const HUB_EVENT_KINDS = [
   "provider.models_refreshed",
   "provider.route_changed",
   "provider.fallback_triggered",
+  "chat.conversation_created",
+  "chat.message_created",
+  "chat.stream_delta",
+  "memory.created",
+  "memory.upvoted",
+  "memory.promoted",
+  "memory.deleted",
+  "terminal.output",
 ] as const;
 
 export type HubEventKind = (typeof HUB_EVENT_KINDS)[number];
