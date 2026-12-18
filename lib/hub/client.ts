@@ -176,6 +176,48 @@ export type TerminalOutputEvent = {
   timed_out: boolean;
 };
 
+export type RepoFileStatusDto = {
+  path: string;
+  file_name: string;
+  directory: string;
+  status: string;
+  staged: boolean;
+  unstaged: boolean;
+  additions: number;
+  deletions: number;
+  is_binary: boolean;
+};
+
+export type RepoStatusDto = {
+  branch: string;
+  upstream: string | null;
+  repo_path: string;
+  scope: string;
+  clean: boolean;
+  total_additions: number;
+  total_deletions: number;
+  files: RepoFileStatusDto[];
+};
+
+export type RepoFileDiffDto = {
+  path: string;
+  status: string;
+  diff: string;
+  truncated: boolean;
+  is_binary: boolean;
+};
+
+export type RepoBranchesDto = {
+  current: string;
+  branches: string[];
+};
+
+export type RepoCommitOutcomeDto = {
+  commit_sha: string;
+  branch: string;
+  message: string;
+};
+
 export const hub = {
   // Workspaces ------------------------------------------------------------
   workspaceCreate: (
@@ -210,6 +252,8 @@ export const hub = {
   ) => call<void>("settings_set", { scope, scopeId, key, value }),
 
   // Projects --------------------------------------------------------------
+  projectCurrentBranch: (repoPath: string) =>
+    call<string>("project_current_branch", { repoPath }),
   projectCreate: (
     workspaceId: string,
     name: string,
@@ -225,6 +269,8 @@ export const hub = {
   projectList: (workspaceId: string) =>
     call<ProjectDto[]>("project_list", { workspaceId }),
   projectGet: (id: string) => call<ProjectDto>("project_get", { id }),
+  projectDelete: (projectId: string) =>
+    call<void>("project_delete", { projectId }),
   projectResume: (projectId: string) =>
     call<void>("project_resume", { projectId }),
   projectPause: (projectId: string, reason?: string) =>
@@ -286,6 +332,23 @@ export const hub = {
     call<TaskDiffDto>("git_task_diff", { taskId }),
   gitWorktreeStatus: (taskId: string) =>
     call<WorktreeStatusDto>("git_worktree_status", { taskId }),
+  gitRepoStatus: (projectId: string, scope: "uncommitted" | "branch" | "last-commit" | "staged" = "uncommitted") =>
+    call<RepoStatusDto>("git_repo_status", { projectId, scope }),
+  gitRepoFileDiff: (
+    projectId: string,
+    path: string,
+    scope: "uncommitted" | "branch" | "last-commit" | "staged" = "uncommitted",
+  ) => call<RepoFileDiffDto>("git_repo_file_diff", { projectId, path, scope }),
+  gitRepoBranches: (projectId: string) =>
+    call<RepoBranchesDto>("git_repo_branches", { projectId }),
+  gitRepoCheckout: (projectId: string, branch: string) =>
+    call<RepoBranchesDto>("git_repo_checkout", { projectId, branch }),
+  gitRepoCommit: (projectId: string, message: string, paths?: string[]) =>
+    call<RepoCommitOutcomeDto>("git_repo_commit", {
+      projectId,
+      message,
+      paths: paths && paths.length > 0 ? paths : null,
+    }),
   taskGuidance: (taskId: string) =>
     call<Record<string, unknown>[]>("task_guidance", { taskId }),
 
@@ -465,6 +528,17 @@ export const hub = {
       title: title ?? null,
       taskId: taskId ?? null,
     }),
+  conversationRename: (conversationId: string, title: string) =>
+    call<ConversationDto>("conversation_rename", { conversationId, title }),
+  conversationArchive: (conversationId: string) =>
+    call<ConversationDto>("conversation_archive", { conversationId }),
+  conversationFork: (conversationId: string, title?: string) =>
+    call<ConversationDto>("conversation_fork", {
+      conversationId,
+      title: title ?? null,
+    }),
+  conversationDelete: (conversationId: string) =>
+    call<void>("conversation_delete", { conversationId }),
   conversationMessages: (conversationId: string) =>
     call<MessageDto[]>("conversation_messages", { conversationId }),
   chatSend: (

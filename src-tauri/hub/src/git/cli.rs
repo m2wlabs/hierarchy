@@ -56,11 +56,9 @@ fn spawn_error(err: std::io::Error) -> HubError {
     }
 }
 
-/// Run git in `repo` and return its output without judging the exit status.
-///
-/// The child is killed after [`GIT_TIMEOUT`]. stdout/stderr are drained by
-/// reader threads so a chatty command cannot deadlock on a full pipe.
-pub fn run(repo: &Path, args: &[&str]) -> HubResult<GitOutput> {
+/// Run git in `repo` and return its raw stdout/stderr without trimming
+/// leading or trailing whitespace (required for porcelain status and diffs).
+pub fn run_raw(repo: &Path, args: &[&str]) -> HubResult<GitOutput> {
     let mut child = command(Some(repo))
         .args(args)
         .stdin(Stdio::null())
@@ -93,10 +91,20 @@ pub fn run(repo: &Path, args: &[&str]) -> HubResult<GitOutput> {
     let stdout = stdout_reader.join().unwrap_or_default();
     let stderr = stderr_reader.join().unwrap_or_default();
     Ok(GitOutput {
-        stdout: String::from_utf8_lossy(&stdout).trim().to_string(),
+        stdout: String::from_utf8_lossy(&stdout).into_owned(),
         stderr: String::from_utf8_lossy(&stderr).trim().to_string(),
         exit_code: status.code(),
     })
+}
+
+/// Run git in `repo` and return its output without judging the exit status.
+///
+/// The child is killed after [`GIT_TIMEOUT`]. stdout/stderr are drained by
+/// reader threads so a chatty command cannot deadlock on a full pipe.
+pub fn run(repo: &Path, args: &[&str]) -> HubResult<GitOutput> {
+    let mut out = run_raw(repo, args)?;
+    out.stdout = out.stdout.trim().to_string();
+    Ok(out)
 }
 
 fn read_all(mut pipe: impl Read) -> Vec<u8> {

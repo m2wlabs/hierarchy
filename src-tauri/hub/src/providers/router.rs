@@ -491,9 +491,20 @@ pub async fn stream_completion(
                         cost_micro_usd: usage.cost_micro_usd,
                         source: "provider".into(),
                     };
-                    let outcome =
-                        crate::blocking(hub.clone(), move |hub| cost::report_usage(hub, input))
-                            .await?;
+                    let outcome = crate::blocking(hub.clone(), move |hub| {
+                        match cost::report_usage(hub, input.clone()) {
+                            Ok(outcome) => Ok(outcome),
+                            Err(HubError::PriceMissing { .. }) => {
+                                // Models without a configured price_table row still record
+                                // token usage at 0 micro-USD instead of aborting the reply.
+                                let mut fallback = input;
+                                fallback.cost_micro_usd = Some(0);
+                                cost::report_usage(hub, fallback)
+                            }
+                            Err(err) => Err(err),
+                        }
+                    })
+                    .await?;
                     cost_micro_usd = outcome.cost_micro_usd;
                 }
                 return Ok(CompletionOutcome {
@@ -543,6 +554,44 @@ pub async fn stream_completion(
             message: "all routes failed".into(),
         }),
     )
+}
+
+/// Fallback resolution when no explicit `tier_routes` row exists yet: pick the
+/// first enabled, connected provider in the workspace (preferring explicitly
+/// authenticated API-key / OAuth / CLI providers before loopback-only locals),
+/// returning `(provider_id, Option<model_id>)`.
+pub fn resolve_connected_fallback(
+    hub: &Hub,
+    workspace_id: WorkspaceId,
+    local_only: bool,
+) -> HubResult<Option<(String, Option<String>)>> {
+    let summaries = super::service::provider_list(hub, workspace_id)?;
+    let now = hub.clock().now_ms();
+    let mut candidates: Vec<_> = summaries
+        .into_iter()
+        .filter(|summary| {
+            summary.enabled
+                && summary.connected
+                && (!local_only || summary.local_only_safe)
+                && !hub.providers().is_circuit_open(&summary.id, now)
+        })
+        .collect();
+
+    // Prefer explicitly credentialed providers (API key / OAuth / CLI import)
+    // and providers that already have models over empty local runtimes.
+    candidates.sort_by_key(|summary| {
+        let has_cred = summary.credential_kind.is_some();
+        let has_models = !summary.models.is_empty();
+        (std::cmp::Reverse(has_cred), std::cmp::Reverse(has_models))
+    });
+
+    for summary in candidates {
+        if summary.credential_kind.is_some() || !summary.models.is_empty() {
+            let model_id = summary.models.first().map(|m| m.model_id.clone());
+            return Ok(Some((summary.id, model_id)));
+        }
+    }
+    Ok(None)
 }
 
 /// Validate a provider base URL override (shared with model discovery).

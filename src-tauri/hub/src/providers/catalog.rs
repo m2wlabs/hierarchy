@@ -254,6 +254,39 @@ const MINIMAX_MODELS: &[BuiltinModel] = &[BuiltinModel {
     reasoning_efforts: &["low", "medium", "high"],
 }];
 
+const SUBQ_MODELS: &[BuiltinModel] = &[
+    BuiltinModel {
+        id: "subq-savant-1.4",
+        label: "SubQ Savant 1.4",
+        context_window: 4_000_000,
+        max_output_tokens: 32_000,
+        vision: false,
+        reasoning: true,
+        prompt_cache: true,
+        reasoning_efforts: &["low", "medium", "high"],
+    },
+    BuiltinModel {
+        id: "subq-savant-latest",
+        label: "SubQ Savant Latest",
+        context_window: 4_000_000,
+        max_output_tokens: 32_000,
+        vision: false,
+        reasoning: true,
+        prompt_cache: true,
+        reasoning_efforts: &["low", "medium", "high"],
+    },
+    BuiltinModel {
+        id: "subq-snap-1.3",
+        label: "SubQ Snap 1.3",
+        context_window: 384_000,
+        max_output_tokens: 16_384,
+        vision: false,
+        reasoning: false,
+        prompt_cache: true,
+        reasoning_efforts: &[],
+    },
+];
+
 /// Built-in providers, matching `.docs/blueprint-ai-providers.md` §3.3.
 pub static CATALOG: &[BuiltinProvider] = &[
     BuiltinProvider {
@@ -380,7 +413,7 @@ pub static CATALOG: &[BuiltinProvider] = &[
         base_url: "https://api.subq.ai/v1",
         auth_kinds: &[AuthKind::ApiKey],
         local_only_safe: false,
-        models: NO_MODELS,
+        models: SUBQ_MODELS,
         presets: NO_PRESETS,
     },
     BuiltinProvider {

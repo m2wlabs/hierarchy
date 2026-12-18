@@ -6,7 +6,10 @@ use hierarchy_hub::error::HubError;
 use hierarchy_hub::escalation::{self, Escalation, EscalationAction};
 use hierarchy_hub::evidence::store as evidence_store;
 use hierarchy_hub::git::merge::{self, MergeOutcome, TaskDiff, WorktreeStatus};
-use hierarchy_hub::ids::{EscalationId, PlanVersionId, TaskId};
+use hierarchy_hub::git::repo_status::{
+    self, RepoBranches, RepoCommitOutcome, RepoFileDiff, RepoFileStatus, RepoStatus,
+};
+use hierarchy_hub::ids::{EscalationId, PlanVersionId, ProjectId, TaskId};
 use hierarchy_hub::lease::{self, Lease};
 use hierarchy_hub::review;
 use hierarchy_hub::state::{EventInput, TaskEvent};
@@ -471,6 +474,196 @@ pub async fn git_worktree_status(
 ) -> Result<WorktreeStatusDto, HubError> {
     super::hub_blocking(&state, move |hub| {
         Ok(merge::worktree_status(hub, parse_task_id(&task_id)?)?.into())
+    })
+    .await
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct RepoFileStatusDto {
+    pub path: String,
+    pub file_name: String,
+    pub directory: String,
+    pub status: String,
+    pub staged: bool,
+    pub unstaged: bool,
+    pub additions: usize,
+    pub deletions: usize,
+    pub is_binary: bool,
+}
+
+impl From<RepoFileStatus> for RepoFileStatusDto {
+    fn from(file: RepoFileStatus) -> Self {
+        Self {
+            path: file.path,
+            file_name: file.file_name,
+            directory: file.directory,
+            status: file.status,
+            staged: file.staged,
+            unstaged: file.unstaged,
+            additions: file.additions,
+            deletions: file.deletions,
+            is_binary: file.is_binary,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct RepoStatusDto {
+    pub branch: String,
+    pub upstream: Option<String>,
+    pub repo_path: String,
+    pub scope: String,
+    pub clean: bool,
+    pub total_additions: usize,
+    pub total_deletions: usize,
+    pub files: Vec<RepoFileStatusDto>,
+}
+
+impl From<RepoStatus> for RepoStatusDto {
+    fn from(status: RepoStatus) -> Self {
+        Self {
+            branch: status.branch,
+            upstream: status.upstream,
+            repo_path: status.repo_path,
+            scope: status.scope,
+            clean: status.clean,
+            total_additions: status.total_additions,
+            total_deletions: status.total_deletions,
+            files: status.files.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct RepoFileDiffDto {
+    pub path: String,
+    pub status: String,
+    pub diff: String,
+    pub truncated: bool,
+    pub is_binary: bool,
+}
+
+impl From<RepoFileDiff> for RepoFileDiffDto {
+    fn from(diff: RepoFileDiff) -> Self {
+        Self {
+            path: diff.path,
+            status: diff.status,
+            diff: diff.diff,
+            truncated: diff.truncated,
+            is_binary: diff.is_binary,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct RepoBranchesDto {
+    pub current: String,
+    pub branches: Vec<String>,
+}
+
+impl From<RepoBranches> for RepoBranchesDto {
+    fn from(branches: RepoBranches) -> Self {
+        Self {
+            current: branches.current,
+            branches: branches.branches,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct RepoCommitOutcomeDto {
+    pub commit_sha: String,
+    pub branch: String,
+    pub message: String,
+}
+
+impl From<RepoCommitOutcome> for RepoCommitOutcomeDto {
+    fn from(outcome: RepoCommitOutcome) -> Self {
+        Self {
+            commit_sha: outcome.commit_sha,
+            branch: outcome.branch,
+            message: outcome.message,
+        }
+    }
+}
+
+fn parse_project_id(raw: &str) -> Result<ProjectId, HubError> {
+    raw.parse().map_err(|_| HubError::InvalidInput {
+        field: Some("projectId".into()),
+        message: "not a valid project id".into(),
+    })
+}
+
+#[tauri::command]
+pub async fn git_repo_status(
+    state: State<'_, Arc<Hub>>,
+    project_id: String,
+    scope: Option<String>,
+) -> Result<RepoStatusDto, HubError> {
+    let pid = parse_project_id(&project_id)?;
+    super::hub_blocking(&state, move |hub| {
+        Ok(repo_status::repo_status(hub, pid, scope.as_deref())?.into())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn git_repo_file_diff(
+    state: State<'_, Arc<Hub>>,
+    project_id: String,
+    path: String,
+    scope: Option<String>,
+    staged: Option<bool>,
+) -> Result<RepoFileDiffDto, HubError> {
+    let pid = parse_project_id(&project_id)?;
+    let effective_scope = scope.or_else(|| {
+        if staged.unwrap_or(false) {
+            Some("staged".into())
+        } else {
+            None
+        }
+    });
+    super::hub_blocking(&state, move |hub| {
+        Ok(repo_status::repo_file_diff(hub, pid, &path, effective_scope.as_deref())?.into())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn git_repo_branches(
+    state: State<'_, Arc<Hub>>,
+    project_id: String,
+) -> Result<RepoBranchesDto, HubError> {
+    let pid = parse_project_id(&project_id)?;
+    super::hub_blocking(&state, move |hub| {
+        Ok(repo_status::repo_branches(hub, pid)?.into())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn git_repo_checkout(
+    state: State<'_, Arc<Hub>>,
+    project_id: String,
+    branch: String,
+) -> Result<RepoBranchesDto, HubError> {
+    let pid = parse_project_id(&project_id)?;
+    super::hub_blocking(&state, move |hub| {
+        Ok(repo_status::repo_checkout(hub, pid, &branch)?.into())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn git_repo_commit(
+    state: State<'_, Arc<Hub>>,
+    project_id: String,
+    message: String,
+    paths: Option<Vec<String>>,
+) -> Result<RepoCommitOutcomeDto, HubError> {
+    let pid = parse_project_id(&project_id)?;
+    super::hub_blocking(&state, move |hub| {
+        Ok(repo_status::repo_commit(hub, pid, &message, paths)?.into())
     })
     .await
 }

@@ -298,6 +298,59 @@ pub async fn conversation_create(
 }
 
 #[tauri::command]
+pub async fn conversation_rename(
+    state: State<'_, Arc<Hub>>,
+    conversation_id: String,
+    title: String,
+) -> Result<ConversationDto, HubError> {
+    let conversation_id = parse_conversation_id(&conversation_id)?;
+    let updated = hub_blocking(&state, move |hub| {
+        chat::rename_conversation(hub, conversation_id, &title, &Actor::human())
+    })
+    .await?;
+    Ok(updated.into())
+}
+
+#[tauri::command]
+pub async fn conversation_archive(
+    state: State<'_, Arc<Hub>>,
+    conversation_id: String,
+) -> Result<ConversationDto, HubError> {
+    let conversation_id = parse_conversation_id(&conversation_id)?;
+    let updated = hub_blocking(&state, move |hub| {
+        chat::archive_conversation(hub, conversation_id, &Actor::human())
+    })
+    .await?;
+    Ok(updated.into())
+}
+
+#[tauri::command]
+pub async fn conversation_fork(
+    state: State<'_, Arc<Hub>>,
+    conversation_id: String,
+    title: Option<String>,
+) -> Result<ConversationDto, HubError> {
+    let conversation_id = parse_conversation_id(&conversation_id)?;
+    let forked = hub_blocking(&state, move |hub| {
+        chat::fork_conversation(hub, conversation_id, title.as_deref(), &Actor::human())
+    })
+    .await?;
+    Ok(forked.into())
+}
+
+#[tauri::command]
+pub async fn conversation_delete(
+    state: State<'_, Arc<Hub>>,
+    conversation_id: String,
+) -> Result<(), HubError> {
+    let conversation_id = parse_conversation_id(&conversation_id)?;
+    hub_blocking(&state, move |hub| {
+        chat::delete_conversation(hub, conversation_id, &Actor::human())
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn conversation_messages(
     state: State<'_, Arc<Hub>>,
     conversation_id: String,
@@ -322,15 +375,16 @@ pub async fn chat_send(
     let body_owned = body.clone();
     let target_owned = target_agent_id.clone();
     let (sent, target) = hub_blocking(&state, move |hub| {
+        let conversation = chat::get_conversation(hub, conversation_id)?;
         let resolved = chat::resolve_target_agent(hub, target_owned.as_deref(), &body_owned)?;
         let mut input = NewMessage::new(conversation_id, body_owned);
         input.target_agent_id = resolved.map(|id| id.to_string());
         let sent = chat::send_message(hub, input, &Actor::human())?;
         // A plain human message gets an automatic reply from the highest
-        // active tier; it stays untargeted so every agent sees it.
+        // active tier (bootstrapping a default Leader agent if none exist yet).
         let reply_agent = match resolved {
             Some(id) => Some(id),
-            None => chat::default_agent(hub)?.map(|agent| agent.id),
+            None => Some(chat::ensure_reply_agent(hub, conversation.project_id)?.id),
         };
         Ok((sent, reply_agent))
     })
@@ -351,6 +405,32 @@ pub async fn chat_send(
         }
         None => None,
     };
+    if let Some(ref reply_msg) = reply
+        && let Some(model_used) = reply_msg.model_used.as_deref()
+        && let Some((used_provider, used_model)) = model_used.split_once(':')
+    {
+        let title_hub = hub.clone();
+        let used_provider = used_provider.to_string();
+        let used_model = used_model.to_string();
+        let prompt_text = body.clone();
+        let reply_text = reply_msg.body.clone();
+        tauri::async_runtime::spawn(async move {
+            let client = http_client();
+            if let Err(err) = chat::auto_title_conversation(
+                title_hub,
+                &client,
+                conversation_id,
+                used_provider,
+                used_model,
+                prompt_text,
+                reply_text,
+            )
+            .await
+            {
+                tracing::debug!(error = %err, "auto chat title skipped");
+            }
+        });
+    }
     Ok(ChatSendDto {
         sent: sent.into(),
         reply: reply.map(Into::into),

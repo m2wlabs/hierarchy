@@ -89,7 +89,7 @@ pub fn create(hub: &Hub, input: NewProject) -> HubResult<Project> {
         });
     }
 
-    let repo = PathBuf::from(input.repo_path.trim());
+    let repo = PathBuf::from(input.repo_path.trim().trim_matches('"').trim());
     if !repo.is_dir() {
         return Err(HubError::InvalidInput {
             field: Some("repo_path".into()),
@@ -98,16 +98,25 @@ pub fn create(hub: &Hub, input: NewProject) -> HubResult<Project> {
     }
     let toplevel = git::toplevel(&repo)?;
 
-    let base_branch = match input.base_branch.map(|b| b.trim().to_string()) {
-        Some(branch) if !branch.is_empty() => branch,
-        _ => git::current_branch(&toplevel)?,
+    let explicit_branch = input
+        .base_branch
+        .map(|b| b.trim().to_string())
+        .filter(|b| !b.is_empty());
+    let base_branch = match explicit_branch {
+        Some(branch) => {
+            if !git::rev_exists(&toplevel, &branch)? {
+                return Err(HubError::InvalidInput {
+                    field: Some("base_branch".into()),
+                    message: format!("branch '{branch}' does not resolve to a commit"),
+                });
+            }
+            branch
+        }
+        None => match git::current_branch(&toplevel) {
+            Ok(branch) if !branch.is_empty() => branch,
+            _ => "HEAD".to_string(),
+        },
     };
-    if !git::rev_exists(&toplevel, &base_branch)? {
-        return Err(HubError::InvalidInput {
-            field: Some("base_branch".into()),
-            message: format!("branch '{base_branch}' does not resolve to a commit"),
-        });
-    }
 
     let slug = slugify(&name);
     let now = hub.clock().now_ms();
@@ -201,7 +210,7 @@ pub fn get(hub: &Hub, id: ProjectId) -> HubResult<Project> {
 pub fn list(hub: &Hub, workspace_id: WorkspaceId) -> HubResult<Vec<Project>> {
     hub.db().read(|conn| {
         let sql = format!(
-            "SELECT {COLUMNS} FROM projects WHERE workspace_id = ?1 ORDER BY created_at, id"
+            "SELECT {COLUMNS} FROM projects WHERE workspace_id = ?1 AND status != 'archived' ORDER BY created_at, id"
         );
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt
@@ -209,6 +218,96 @@ pub fn list(hub: &Hub, workspace_id: WorkspaceId) -> HubResult<Vec<Project>> {
             .collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
     })
+}
+
+/// Human-only: delete a project from the workspace. If the project has
+/// append-only history (usage events, plans, or locked graph snapshots),
+/// remove its conversations and archive the project row while freeing its slug
+/// so audit & ledger integrity remain intact.
+pub fn delete(hub: &Hub, project_id: ProjectId, actor: &crate::actor::Actor) -> HubResult<()> {
+    if !actor.is_human() {
+        return Err(HubError::Forbidden {
+            action: "delete project".into(),
+            actor: actor.kind.as_str().into(),
+        });
+    }
+    let existing = get(hub, project_id)?;
+    let pid = project_id.to_string();
+    let now = hub.clock().now_ms();
+
+    let mode = hub.db().write(|tx| {
+        let usage_count: i64 = tx.query_row(
+            "SELECT count(*) FROM usage_events WHERE project_id = ?1",
+            [&pid],
+            |row| row.get(0),
+        )?;
+        let plan_count: i64 = tx.query_row(
+            "SELECT count(*) FROM plan_versions WHERE project_id = ?1",
+            [&pid],
+            |row| row.get(0),
+        )?;
+        let snap_count: i64 = tx.query_row(
+            "SELECT count(*) FROM graph_snapshots WHERE project_id = ?1",
+            [&pid],
+            |row| row.get(0),
+        )?;
+
+        tx.execute("DELETE FROM conversations WHERE project_id = ?1", [&pid])?;
+
+        let mode = if usage_count == 0 && plan_count == 0 && snap_count == 0 {
+            tx.execute(
+                "DELETE FROM graph_drift_violations WHERE project_id = ?1",
+                [&pid],
+            )?;
+            tx.execute(
+                "DELETE FROM graph_change_orders WHERE project_id = ?1",
+                [&pid],
+            )?;
+            tx.execute("DELETE FROM graph_edges WHERE project_id = ?1", [&pid])?;
+            tx.execute(
+                "UPDATE graph_nodes SET parent_id = NULL, blueprint_node_id = NULL WHERE project_id = ?1",
+                [&pid],
+            )?;
+            tx.execute("DELETE FROM graph_nodes WHERE project_id = ?1", [&pid])?;
+            tx.execute("DELETE FROM memory_entries WHERE project_id = ?1", [&pid])?;
+            tx.execute("DELETE FROM projects WHERE id = ?1", [&pid])?;
+            "hard_deleted"
+        } else {
+            let short_id = pid.chars().take(8).collect::<String>();
+            let archived_slug = format!("{}-archived-{short_id}", existing.slug);
+            tx.execute(
+                "UPDATE projects SET status = 'archived', slug = ?2, updated_at = ?3 WHERE id = ?1",
+                params![&pid, archived_slug, now],
+            )?;
+            "archived"
+        };
+
+        audit::append(
+            tx,
+            AuditEntry::new(now, ActorType::Human, "project.deleted", "project")
+                .entity_id(pid.clone())
+                .workspace(existing.workspace_id)
+                .project(project_id)
+                .payload(json!({
+                    "name": existing.name,
+                    "repoPath": existing.repo_path,
+                    "mode": mode,
+                })),
+        )?;
+        Ok(mode)
+    })?;
+
+    hub.events().publish(
+        HubEvent::new(
+            now,
+            "project.deleted",
+            EntityRef::new("project", pid),
+            json!({ "name": existing.name, "mode": mode }),
+        )
+        .workspace(existing.workspace_id.to_string())
+        .project(project_id.to_string()),
+    );
+    Ok(())
 }
 
 fn project_from_row(row: &Row<'_>) -> rusqlite::Result<Project> {
@@ -536,6 +635,88 @@ mod tests {
                 Ok(())
             })
             .unwrap();
+    }
+
+    #[test]
+    fn accepts_quoted_path_and_unborn_repo_without_explicit_branch() {
+        let hub = test_hub();
+        let workspace_id = create_workspace(&hub);
+        let repo = tempfile::tempdir().unwrap();
+        git(repo.path(), &["init", "-q", "-b", "main"]);
+
+        let quoted = format!("\"{}\"", repo.path().to_string_lossy());
+        let project = create(
+            &hub,
+            NewProject {
+                workspace_id,
+                name: "Unborn Repo".into(),
+                repo_path: quoted,
+                base_branch: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(project.base_branch.as_deref(), Some("main"));
+    }
+
+    #[test]
+    fn deletes_fresh_project_and_archives_project_with_usage_events() {
+        let hub = test_hub();
+        let workspace_id = create_workspace(&hub);
+        let repo = tempfile::tempdir().unwrap();
+        init_repo(repo.path());
+
+        let first = create(
+            &hub,
+            NewProject {
+                workspace_id,
+                name: "Disposable".into(),
+                repo_path: repo.path().to_string_lossy().into_owned(),
+                base_branch: None,
+            },
+        )
+        .unwrap();
+        delete(&hub, first.id, &crate::actor::Actor::human()).unwrap();
+        assert!(list(&hub, workspace_id).unwrap().is_empty());
+        assert!(get(&hub, first.id).is_err());
+
+        // Project with immutable usage_events archives cleanly and frees its slug.
+        let second = create(
+            &hub,
+            NewProject {
+                workspace_id,
+                name: "Disposable".into(),
+                repo_path: repo.path().to_string_lossy().into_owned(),
+                base_branch: None,
+            },
+        )
+        .unwrap();
+        hub.db()
+            .write(|tx| {
+                tx.execute(
+                    "INSERT INTO usage_events
+                        (id, project_id, provider, model, input_tokens, output_tokens, cached_tokens, cost_micro_usd, source, created_at)
+                     VALUES ('u1', ?1, 'subq', 'subq-savant-1.4', 10, 5, 0, 0, 'chat', 1000)",
+                    [second.id.to_string()],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        delete(&hub, second.id, &crate::actor::Actor::human()).unwrap();
+        assert!(list(&hub, workspace_id).unwrap().is_empty());
+
+        // Slug is freed for recreation.
+        let recreated = create(
+            &hub,
+            NewProject {
+                workspace_id,
+                name: "Disposable".into(),
+                repo_path: repo.path().to_string_lossy().into_owned(),
+                base_branch: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(list(&hub, workspace_id).unwrap().len(), 1);
+        assert_eq!(recreated.slug, "disposable");
     }
 
     #[test]

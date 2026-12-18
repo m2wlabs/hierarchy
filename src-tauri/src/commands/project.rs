@@ -80,6 +80,18 @@ impl From<Project> for ProjectDto {
 }
 
 #[tauri::command]
+pub async fn project_current_branch(
+    state: State<'_, Arc<Hub>>,
+    repo_path: String,
+) -> Result<String, HubError> {
+    super::hub_blocking(&state, move |_| {
+        let root = hierarchy_hub::git::toplevel(Path::new(&repo_path))?;
+        hierarchy_hub::git::current_branch(&root)
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn project_create(
     state: State<'_, Arc<Hub>>,
     workspace_id: String,
@@ -128,6 +140,19 @@ pub async fn project_list(
 pub async fn project_get(state: State<'_, Arc<Hub>>, id: String) -> Result<ProjectDto, HubError> {
     super::hub_blocking(&state, move |hub| {
         Ok(project::get(hub, parse_project_id(&id)?)?.into())
+    })
+    .await
+}
+
+/// Human-only: delete (or archive when immutable history exists) a project.
+#[tauri::command]
+pub async fn project_delete(
+    state: State<'_, Arc<Hub>>,
+    project_id: String,
+) -> Result<(), HubError> {
+    let pid = parse_project_id(&project_id)?;
+    super::hub_blocking(&state, move |hub| {
+        project::delete(hub, pid, &Actor::human())
     })
     .await
 }

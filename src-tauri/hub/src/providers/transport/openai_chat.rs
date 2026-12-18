@@ -49,6 +49,22 @@ pub async fn stream(
         .header("Accept", "text/event-stream")
         .json(&body);
     let mut response = builder.send().await.map_err(map_transport_error)?;
+    if matches!(response.status().as_u16(), 400 | 422)
+        && body
+            .as_object()
+            .is_some_and(|obj| obj.contains_key("stream_options"))
+    {
+        // Some OpenAI-compatible gateways reject `stream_options`; retry once without it.
+        if let Some(obj) = body.as_object_mut() {
+            obj.remove("stream_options");
+        }
+        response = apply_auth(client.post(&url), config)
+            .header("Accept", "text/event-stream")
+            .json(&body)
+            .send()
+            .await
+            .map_err(map_transport_error)?;
+    }
     if !response.status().is_success() {
         let status = response.status();
         let text = response.text().await.unwrap_or_default();
@@ -57,6 +73,57 @@ pub async fn stream(
 
     let mut usage = TokenUsage::default();
     let mut stop_reason: Option<String> = None;
+
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if content_type.contains("application/json") {
+        let raw = response.text().await.unwrap_or_default();
+        if let Some(value) = parse_json(&raw) {
+            if let Some(error) = value.get("error") {
+                let message = error["message"]
+                    .as_str()
+                    .unwrap_or("upstream provider error")
+                    .chars()
+                    .take(200)
+                    .collect::<String>();
+                return Err(HubError::ProviderUpstreamFailed { message });
+            }
+            if let Some(top_usage) = value.get("usage").filter(|v| !v.is_null()) {
+                let prompt = top_usage["prompt_tokens"].as_i64().unwrap_or(0);
+                let cached = top_usage["prompt_tokens_details"]["cached_tokens"]
+                    .as_i64()
+                    .unwrap_or(0)
+                    .min(prompt);
+                usage.input_tokens = (prompt - cached).max(0);
+                usage.cached_tokens = cached;
+                usage.output_tokens = top_usage["completion_tokens"].as_i64().unwrap_or(0);
+                usage.thinking_tokens = top_usage["completion_tokens_details"]["reasoning_tokens"]
+                    .as_i64()
+                    .unwrap_or(0);
+            }
+            if let Some(choice) = value["choices"].get(0) {
+                if let Some(text) = choice["message"]["content"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                {
+                    sink(ModelStreamEvent::TextDelta {
+                        text: text.to_string(),
+                    });
+                }
+                if let Some(reason) = choice["finish_reason"].as_str() {
+                    stop_reason = Some(reason.to_string());
+                }
+            }
+        }
+        sink(ModelStreamEvent::Done {
+            stop_reason: stop_reason.clone(),
+        });
+        return Ok(usage);
+    }
 
     read_sse_stream(&mut response, |event| {
         let data = event.data.trim();

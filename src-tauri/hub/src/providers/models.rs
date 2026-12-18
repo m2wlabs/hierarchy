@@ -71,20 +71,23 @@ struct Inferred {
 
 fn infer_model(model_id: &str) -> Inferred {
     let lower = model_id.to_ascii_lowercase();
-    let context_window =
-        if lower.contains("gemini") && (lower.contains("2.5") || lower.contains("1.5")) {
-            1_048_576
-        } else if lower.contains("claude")
-            || lower.contains("o1")
-            || lower.contains("o3")
-            || lower.contains("o4")
-        {
-            200_000
-        } else if lower.contains("grok") || lower.contains("kimi") || lower.contains("qwen") {
-            256_000
-        } else {
-            128_000
-        };
+    let context_window = if lower.contains("savant") {
+        4_000_000
+    } else if lower.contains("snap") && lower.contains("subq") {
+        384_000
+    } else if lower.contains("gemini") && (lower.contains("2.5") || lower.contains("1.5")) {
+        1_048_576
+    } else if lower.contains("claude")
+        || lower.contains("o1")
+        || lower.contains("o3")
+        || lower.contains("o4")
+    {
+        200_000
+    } else if lower.contains("grok") || lower.contains("kimi") || lower.contains("qwen") {
+        256_000
+    } else {
+        128_000
+    };
     let max_output_tokens = if lower.contains("gemini") {
         65_536
     } else if lower.contains("claude")
@@ -92,6 +95,7 @@ fn infer_model(model_id: &str) -> Inferred {
         || lower.contains("kimi")
         || lower.contains("glm")
         || lower.contains("minimax")
+        || lower.contains("savant")
     {
         32_000
     } else {
@@ -110,6 +114,7 @@ fn infer_model(model_id: &str) -> Inferred {
         "r1",
         "reason",
         "thinking",
+        "savant",
         "claude-opus",
         "claude-sonnet",
         "gemini-2.5",

@@ -322,7 +322,7 @@ pub fn create_conversation(
 ) -> HubResult<Conversation> {
     let workspace_id = project_workspace(hub, project_id)?;
     let default_title = match kind {
-        ConversationKind::GroupChat => "Group Chat",
+        ConversationKind::GroupChat => "Chat",
         ConversationKind::SideQuestion => "Side Question",
         ConversationKind::Direct => "Direct Chat",
     };
@@ -400,6 +400,286 @@ pub fn create_conversation(
         .project(project_id.to_string()),
     );
     Ok(conversation)
+}
+
+pub fn rename_conversation(
+    hub: &Hub,
+    conversation_id: ConversationId,
+    title: &str,
+    actor: &Actor,
+) -> HubResult<Conversation> {
+    if !actor.is_human() {
+        return Err(HubError::Forbidden {
+            action: "rename conversation".into(),
+            actor: actor.kind.as_str().into(),
+        });
+    }
+    let clean = title.trim();
+    if clean.is_empty() || clean.chars().count() > 200 {
+        return Err(HubError::InvalidInput {
+            field: Some("title".into()),
+            message: "conversation title must be 1–200 characters".into(),
+        });
+    }
+    let existing = get_conversation(hub, conversation_id)?;
+    let workspace_id = project_workspace(hub, existing.project_id)?;
+    let now = hub.clock().now_ms();
+    let cid = conversation_id.to_string();
+
+    let updated = hub.db().write(|tx| {
+        tx.execute(
+            "UPDATE conversations SET title = ?2, updated_at = ?3 WHERE id = ?1",
+            params![&cid, clean, now],
+        )?;
+        let mut audit_entry = AuditEntry::new(
+            now,
+            actor.kind.audit_type(),
+            "chat.conversation_renamed",
+            "conversation",
+        )
+        .entity_id(cid.clone())
+        .workspace(workspace_id)
+        .project(existing.project_id)
+        .payload(json!({
+            "conversation_id": cid,
+            "previous_title": existing.title,
+            "title": clean,
+        }));
+        if let Some(actor_id) = actor.id_str() {
+            audit_entry = audit_entry.actor(actor_id);
+        }
+        audit::append(tx, audit_entry)?;
+        get_conversation_in_conn(tx, conversation_id)?
+            .ok_or(HubError::ConversationNotFound { id: cid })
+    })?;
+
+    hub.events().publish(
+        HubEvent::new(
+            now,
+            "chat.conversation_renamed",
+            EntityRef::new("conversation", conversation_id.to_string()),
+            conversation_json(&updated),
+        )
+        .workspace(workspace_id.to_string())
+        .project(existing.project_id.to_string()),
+    );
+    Ok(updated)
+}
+
+pub fn archive_conversation(
+    hub: &Hub,
+    conversation_id: ConversationId,
+    actor: &Actor,
+) -> HubResult<Conversation> {
+    if !actor.is_human() {
+        return Err(HubError::Forbidden {
+            action: "archive conversation".into(),
+            actor: actor.kind.as_str().into(),
+        });
+    }
+    let existing = get_conversation(hub, conversation_id)?;
+    let workspace_id = project_workspace(hub, existing.project_id)?;
+    let now = hub.clock().now_ms();
+    let cid = conversation_id.to_string();
+
+    let updated = hub.db().write(|tx| {
+        tx.execute(
+            "UPDATE conversations SET status = 'archived', updated_at = ?2 WHERE id = ?1",
+            params![&cid, now],
+        )?;
+        let mut audit_entry = AuditEntry::new(
+            now,
+            actor.kind.audit_type(),
+            "chat.conversation_archived",
+            "conversation",
+        )
+        .entity_id(cid.clone())
+        .workspace(workspace_id)
+        .project(existing.project_id)
+        .payload(json!({
+            "conversation_id": cid,
+            "title": existing.title,
+        }));
+        if let Some(actor_id) = actor.id_str() {
+            audit_entry = audit_entry.actor(actor_id);
+        }
+        audit::append(tx, audit_entry)?;
+        get_conversation_in_conn(tx, conversation_id)?
+            .ok_or(HubError::ConversationNotFound { id: cid })
+    })?;
+
+    hub.events().publish(
+        HubEvent::new(
+            now,
+            "chat.conversation_archived",
+            EntityRef::new("conversation", conversation_id.to_string()),
+            conversation_json(&updated),
+        )
+        .workspace(workspace_id.to_string())
+        .project(existing.project_id.to_string()),
+    );
+    Ok(updated)
+}
+
+pub fn fork_conversation(
+    hub: &Hub,
+    conversation_id: ConversationId,
+    title: Option<&str>,
+    actor: &Actor,
+) -> HubResult<Conversation> {
+    if !actor.is_human() {
+        return Err(HubError::Forbidden {
+            action: "fork conversation".into(),
+            actor: actor.kind.as_str().into(),
+        });
+    }
+    let source = get_conversation(hub, conversation_id)?;
+    let workspace_id = project_workspace(hub, source.project_id)?;
+    let source_messages = list_messages(hub, conversation_id)?;
+    let forked_title = title
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            let suffix = " (Fork)";
+            let max_base = 200 - suffix.len();
+            let base: String = source.title.chars().take(max_base).collect();
+            format!("{base}{suffix}")
+        });
+    let new_id = ConversationId::new();
+    let now = hub.clock().now_ms();
+    let new_cid = new_id.to_string();
+
+    let forked = hub.db().write(|tx| {
+        tx.execute(
+            "INSERT INTO conversations (id, project_id, title, kind, task_id, status, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, 'active', ?6, ?6)",
+            params![
+                &new_cid,
+                source.project_id.to_string(),
+                &forked_title,
+                source.kind.as_str(),
+                source.task_id.map(|id| id.to_string()),
+                now,
+            ],
+        )?;
+        for msg in &source_messages {
+            let msg_id = MessageId::new().to_string();
+            let workflow_json = serde_json::to_string(&msg.workflow).unwrap_or_else(|_| "{}".into());
+            let attachments_json =
+                serde_json::to_string(&msg.attachments).unwrap_or_else(|_| "[]".into());
+            tx.execute(
+                "INSERT INTO messages
+                    (id, conversation_id, sender_kind, sender_id, sender_name, sender_tier,
+                     target_agent_id, body, workflow_json, attachments_json, model_used,
+                     tokens_in, tokens_out, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                params![
+                    msg_id,
+                    &new_cid,
+                    msg.sender_kind.as_str(),
+                    msg.sender_id.as_deref(),
+                    &msg.sender_name,
+                    msg.sender_tier.as_deref(),
+                    msg.target_agent_id.as_deref(),
+                    &msg.body,
+                    workflow_json,
+                    attachments_json,
+                    msg.model_used.as_deref(),
+                    msg.tokens_in,
+                    msg.tokens_out,
+                    msg.created_at,
+                ],
+            )?;
+        }
+        let mut audit_entry = AuditEntry::new(
+            now,
+            actor.kind.audit_type(),
+            "chat.conversation_forked",
+            "conversation",
+        )
+        .entity_id(new_cid.clone())
+        .workspace(workspace_id)
+        .project(source.project_id)
+        .payload(json!({
+            "source_conversation_id": conversation_id.to_string(),
+            "conversation_id": new_cid,
+            "title": forked_title,
+            "copied_messages": source_messages.len(),
+        }));
+        if let Some(actor_id) = actor.id_str() {
+            audit_entry = audit_entry.actor(actor_id);
+        }
+        audit::append(tx, audit_entry)?;
+        get_conversation_in_conn(tx, new_id)?
+            .ok_or(HubError::ConversationNotFound { id: new_cid })
+    })?;
+
+    hub.events().publish(
+        HubEvent::new(
+            now,
+            "chat.conversation_forked",
+            EntityRef::new("conversation", new_id.to_string()),
+            conversation_json(&forked),
+        )
+        .workspace(workspace_id.to_string())
+        .project(source.project_id.to_string()),
+    );
+    Ok(forked)
+}
+
+pub fn delete_conversation(
+    hub: &Hub,
+    conversation_id: ConversationId,
+    actor: &Actor,
+) -> HubResult<()> {
+    if !actor.is_human() {
+        return Err(HubError::Forbidden {
+            action: "delete conversation".into(),
+            actor: actor.kind.as_str().into(),
+        });
+    }
+    let conversation = get_conversation(hub, conversation_id)?;
+    let workspace_id = project_workspace(hub, conversation.project_id)?;
+    let now = hub.clock().now_ms();
+    let cid = conversation_id.to_string();
+
+    hub.db().write(|tx| {
+        tx.execute("DELETE FROM conversations WHERE id = ?1", [&cid])?;
+        let mut audit_entry = AuditEntry::new(
+            now,
+            actor.kind.audit_type(),
+            "chat.conversation_deleted",
+            "conversation",
+        )
+        .entity_id(cid.clone())
+        .workspace(workspace_id)
+        .project(conversation.project_id)
+        .payload(json!({
+            "conversation_id": cid,
+            "title": conversation.title,
+        }));
+        if let Some(actor_id) = actor.id_str() {
+            audit_entry = audit_entry.actor(actor_id);
+        }
+        audit::append(tx, audit_entry)?;
+        Ok(())
+    })?;
+
+    hub.events().publish(
+        HubEvent::new(
+            now,
+            "chat.conversation_deleted",
+            EntityRef::new("conversation", conversation_id.to_string()),
+            json!({
+                "conversation_id": conversation_id.to_string(),
+                "project_id": conversation.project_id.to_string(),
+            }),
+        )
+        .workspace(workspace_id.to_string())
+        .project(conversation.project_id.to_string()),
+    );
+    Ok(())
 }
 
 pub fn list_messages(hub: &Hub, conversation_id: ConversationId) -> HubResult<Vec<Message>> {
@@ -493,6 +773,63 @@ pub fn default_agent(hub: &Hub) -> HubResult<Option<Agent>> {
             .then_with(|| a.created_at.cmp(&b.created_at))
     });
     Ok(agents.into_iter().next())
+}
+
+/// Ensure at least one active reply agent exists for Group Chat / Side
+/// Questions so fresh workspaces respond immediately without requiring manual
+/// agent token provisioning first.
+pub fn ensure_reply_agent(hub: &Hub, project_id: ProjectId) -> HubResult<Agent> {
+    if let Some(existing) = default_agent(hub)? {
+        return Ok(existing);
+    }
+    let workspace_id = project_workspace(hub, project_id)?;
+    let profile_name = crate::settings::get(
+        hub,
+        crate::settings::Scope::Project,
+        Some(&project_id.to_string()),
+        "hierarchy.profile",
+    )?
+    .or_else(|| {
+        crate::settings::get(
+            hub,
+            crate::settings::Scope::Workspace,
+            Some(&workspace_id.to_string()),
+            "hierarchy.profile",
+        )
+        .ok()
+        .flatten()
+    })
+    .and_then(|val| {
+        val.get("agents")?.as_array()?.iter().find_map(|slot| {
+            let enabled = slot
+                .get("enabled")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            let tier = slot.get("tier").and_then(|v| v.as_str()).unwrap_or("");
+            if enabled && tier == "leader" {
+                slot.get("name")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+            } else {
+                None
+            }
+        })
+    })
+    .unwrap_or_else(|| "Leader".to_string());
+
+    let issued = agents::issue_token(
+        hub,
+        agents::NewAgent {
+            name: profile_name,
+            provider: "hub".into(),
+            model: "auto".into(),
+            tier: Tier::Leader,
+            declared_capabilities: vec!["planning".into(), "review".into()],
+        },
+    )?;
+    Ok(issued.agent)
 }
 
 fn sender_fields(
@@ -755,7 +1092,7 @@ pub fn build_agent_context(
 
     let workspace_id = project_workspace(hub, conversation.project_id)?;
     let mut system = format!(
-        "You are {} ({} tier) in the Hierarchy Group Chat for project {}. You only see messages addressed to you. Answer directly and concisely; do not invent files, tests or results.",
+        "You are {} ({} tier) in the Hierarchy Chat for project {}. You only see messages addressed to you. Answer directly and concisely; do not invent files, tests or results.",
         agent.name,
         agent.tier.as_str(),
         conversation.project_id
@@ -880,7 +1217,7 @@ pub async fn generate_reply(
         _ => None,
     };
 
-    let route_ctx = crate::blocking(hub.clone(), {
+    let (mut route_ctx, mut model_id, needs_discovery) = crate::blocking(hub.clone(), {
         let project_id = conversation.project_id;
         let task_id = conversation.task_id;
         let agent_id = input.agent_id.to_string();
@@ -896,22 +1233,71 @@ pub async fn generate_reply(
                 ctx = ctx.with_task(task_id);
             }
             if let Some((provider, model)) = override_pair {
-                ctx = ctx.with_route_override(provider, model);
+                ctx = ctx.with_route_override(provider, model.clone());
+                return Ok((ctx, model, None));
             }
-            let model_id = match &ctx.route_override {
-                Some((_, model)) => model.clone(),
-                None => router::resolve_chain(hub, &ctx)?
-                    .first()
-                    .map(|route| route.route.model_id.clone())
-                    .ok_or_else(|| HubError::ProviderNotConfigured {
-                        role: ctx.role.as_str().to_string(),
-                    })?,
-            };
-            Ok((ctx, model_id))
+            match router::resolve_chain(hub, &ctx) {
+                Ok(chain) if !chain.is_empty() => {
+                    return Ok((ctx, chain[0].route.model_id.clone(), None));
+                }
+                Ok(_) | Err(HubError::ProviderNotConfigured { .. }) => {}
+                Err(err) => return Err(err),
+            }
+            // Fall back to the workspace/project Leader route when a non-leader
+            // tier has no explicit route configured yet.
+            if ctx.role != TierRole::Leader {
+                let mut leader_ctx = ctx.clone();
+                leader_ctx.role = TierRole::Leader;
+                if let Ok(chain) = router::resolve_chain(hub, &leader_ctx)
+                    && !chain.is_empty()
+                {
+                    return Ok((leader_ctx, chain[0].route.model_id.clone(), None));
+                }
+            }
+            // Fall back to the first connected & enabled provider (e.g. an API
+            // key just saved in Settings -> Models & Cost -> Providers).
+            if let Some((provider_id, maybe_model)) =
+                router::resolve_connected_fallback(hub, workspace_id, local_only)?
+            {
+                if let Some(model) = maybe_model {
+                    ctx = ctx.with_route_override(provider_id, model.clone());
+                    return Ok((ctx, model, None));
+                }
+                return Ok((ctx, String::new(), Some(provider_id)));
+            }
+            Err(HubError::ProviderNotConfigured {
+                role: ctx.role.as_str().to_string(),
+            })
         }
     })
     .await?;
-    let (route_ctx, model_id) = route_ctx;
+
+    if let Some(provider_id) = needs_discovery {
+        // Connected provider has no cached models yet (e.g. OpenRouter/custom):
+        // attempt one live `/models` discovery before failing.
+        let _ = crate::providers::service::refresh_models(
+            hub.clone(),
+            client,
+            workspace_id,
+            &provider_id,
+        )
+        .await;
+        let discovered = crate::blocking(hub.clone(), {
+            let pid = provider_id.clone();
+            move |hub| {
+                let summary = crate::providers::service::provider_summary(hub, workspace_id, &pid)?;
+                Ok(summary.models.first().map(|m| m.model_id.clone()))
+            }
+        })
+        .await?;
+        let Some(discovered_model) = discovered else {
+            return Err(HubError::ProviderNotConfigured {
+                role: route_ctx.role.as_str().to_string(),
+            });
+        };
+        route_ctx = route_ctx.with_route_override(provider_id, discovered_model.clone());
+        model_id = discovered_model;
+    }
     let request = ModelRequest {
         model: model_id,
         system: Some(context.system),
@@ -972,6 +1358,196 @@ pub async fn generate_reply(
     new_message.tokens_out = outcome.usage.output_tokens;
     let message = crate::blocking(hub, move |hub| send_message(hub, new_message, &actor)).await?;
     Ok(Some(message))
+}
+
+fn is_default_conversation_title(title: &str, first_user_message: &str) -> bool {
+    let trimmed = title.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "chat" | "new chat" | "new conversation" | "group chat" | "direct chat"
+    ) {
+        return true;
+    }
+    let snippet: String = first_user_message.trim().chars().take(60).collect();
+    !snippet.is_empty() && trimmed == snippet
+}
+
+pub fn sanitize_ai_title(raw: &str) -> Option<String> {
+    let line = raw.lines().map(str::trim).find(|line| !line.is_empty())?;
+    let mut cleaned = line
+        .trim_start_matches(['#', '*', '-', '>', ' '])
+        .trim()
+        .to_string();
+    for prefix in ["Title:", "title:", "Chat Title:", "Chat title:", "Subject:"] {
+        if let Some(rest) = cleaned.strip_prefix(prefix) {
+            cleaned = rest.trim().to_string();
+        }
+    }
+    cleaned = cleaned
+        .trim_matches(|ch| matches!(ch, '"' | '\'' | '`' | '“' | '”'))
+        .trim_end_matches(['.', ':', '!', '?'])
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if cleaned.is_empty() {
+        return None;
+    }
+    let lower = cleaned.to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "chat" | "new chat" | "new conversation" | "untitled"
+    ) {
+        return None;
+    }
+    if cleaned.chars().count() > 64 {
+        let mut truncated = String::new();
+        for word in cleaned.split_whitespace() {
+            let next_len = truncated.chars().count()
+                + usize::from(!truncated.is_empty())
+                + word.chars().count();
+            if next_len > 64 {
+                break;
+            }
+            if !truncated.is_empty() {
+                truncated.push(' ');
+            }
+            truncated.push_str(word);
+        }
+        if truncated.is_empty() {
+            truncated = cleaned.chars().take(64).collect();
+        }
+        cleaned = truncated;
+    }
+    Some(cleaned)
+}
+
+/// Ask the active AI provider to generate a concise 2–5 word title for a newly
+/// started conversation. Never overwrites a user-renamed title.
+pub async fn auto_title_conversation(
+    hub: Arc<Hub>,
+    client: &reqwest::Client,
+    conversation_id: ConversationId,
+    provider_id: String,
+    model_id: String,
+    user_prompt: String,
+    assistant_reply: String,
+) -> HubResult<Option<Conversation>> {
+    let check = crate::blocking(hub.clone(), {
+        let user_prompt = user_prompt.clone();
+        move |hub| {
+            let conversation = get_conversation(hub, conversation_id)?;
+            if conversation.kind != ConversationKind::GroupChat {
+                return Ok(None);
+            }
+            let messages = list_messages(hub, conversation_id)?;
+            let human_count = messages
+                .iter()
+                .filter(|msg| msg.sender_kind == SenderKind::Human)
+                .count();
+            if human_count > 1 || !is_default_conversation_title(&conversation.title, &user_prompt)
+            {
+                return Ok(None);
+            }
+            let workspace_id = project_workspace(hub, conversation.project_id)?;
+            let local_only = router::project_local_only(hub, conversation.project_id)?;
+            Ok(Some((conversation, workspace_id, local_only)))
+        }
+    })
+    .await?;
+
+    let Some((conversation, workspace_id, local_only)) = check else {
+        return Ok(None);
+    };
+
+    let prompt_snippet: String = user_prompt.trim().chars().take(400).collect();
+    let reply_snippet: String = assistant_reply.trim().chars().take(400).collect();
+    let route_ctx = RouteContext::new(workspace_id, TierRole::Leader)
+        .for_project(conversation.project_id)
+        .with_local_only(local_only)
+        .with_route_override(provider_id, model_id.clone());
+    let request = ModelRequest {
+        model: model_id,
+        system: Some(
+            "Generate a concise, natural 2 to 5 word title for this chat based on the opening exchange. Output ONLY the title text — no quotes, no markdown, no prefix, no trailing punctuation."
+                .into(),
+        ),
+        messages: vec![ChatMessage {
+            role: "user".into(),
+            content: format!("User: {prompt_snippet}\nAssistant: {reply_snippet}"),
+        }],
+        max_output_tokens: Some(32),
+        temperature: Some(0.2),
+        ..Default::default()
+    };
+
+    let mut raw_title = String::new();
+    let mut sink = |event: ModelStreamEvent| {
+        if let ModelStreamEvent::TextDelta { text } = event {
+            raw_title.push_str(&text);
+        }
+    };
+    router::stream_completion(hub.clone(), client, route_ctx, request, &mut sink).await?;
+
+    let Some(clean_title) = sanitize_ai_title(&raw_title) else {
+        return Ok(None);
+    };
+
+    let updated = crate::blocking(hub.clone(), {
+        let clean_title = clean_title.clone();
+        let user_prompt = user_prompt.clone();
+        move |hub| {
+            let current = get_conversation(hub, conversation_id)?;
+            if !is_default_conversation_title(&current.title, &user_prompt) {
+                return Ok(None);
+            }
+            let now = hub.clock().now_ms();
+            let cid = conversation_id.to_string();
+            let updated = hub.db().write(|tx| {
+                tx.execute(
+                    "UPDATE conversations SET title = ?2, updated_at = ?3 WHERE id = ?1",
+                    params![&cid, &clean_title, now],
+                )?;
+                audit::append(
+                    tx,
+                    AuditEntry::new(
+                        now,
+                        Actor::system().kind.audit_type(),
+                        "chat.conversation_renamed",
+                        "conversation",
+                    )
+                    .entity_id(cid.clone())
+                    .workspace(workspace_id)
+                    .project(current.project_id)
+                    .payload(json!({
+                        "conversation_id": cid,
+                        "previous_title": current.title,
+                        "title": clean_title,
+                        "auto": true,
+                    })),
+                )?;
+                get_conversation_in_conn(tx, conversation_id)?
+                    .ok_or(HubError::ConversationNotFound { id: cid })
+            })?;
+            hub.events().publish(
+                HubEvent::new(
+                    now,
+                    "chat.conversation_renamed",
+                    EntityRef::new("conversation", conversation_id.to_string()),
+                    conversation_json(&updated),
+                )
+                .workspace(workspace_id.to_string())
+                .project(current.project_id.to_string()),
+            );
+            Ok(Some(updated))
+        }
+    })
+    .await?;
+
+    Ok(updated)
 }
 
 #[cfg(test)]
@@ -1239,9 +1815,72 @@ mod tests {
             &Actor::human(),
         )
         .unwrap();
-        assert_eq!(conversation.title, "Group Chat");
+        assert_eq!(conversation.title, "Chat");
         assert_eq!(conversation.task_id, Some(task));
         let listed = list_conversations(&hub, project_id).unwrap();
         assert_eq!(listed.len(), 1);
+
+        let renamed =
+            rename_conversation(&hub, conversation.id, "Sprint Review", &Actor::human()).unwrap();
+        assert_eq!(renamed.title, "Sprint Review");
+
+        send_message(
+            &hub,
+            NewMessage::new(conversation.id, "Check the lock"),
+            &Actor::human(),
+        )
+        .unwrap();
+        let forked = fork_conversation(&hub, conversation.id, None, &Actor::human()).unwrap();
+        assert_eq!(forked.title, "Sprint Review (Fork)");
+        assert_eq!(list_messages(&hub, forked.id).unwrap().len(), 1);
+
+        let archived = archive_conversation(&hub, forked.id, &Actor::human()).unwrap();
+        assert_eq!(archived.status, "archived");
+        assert_eq!(list_conversations(&hub, project_id).unwrap().len(), 1);
+
+        delete_conversation(&hub, conversation.id, &Actor::human()).unwrap();
+        assert!(list_conversations(&hub, project_id).unwrap().is_empty());
+        assert!(get_conversation(&hub, conversation.id).is_err());
+    }
+
+    #[test]
+    fn ensure_reply_agent_and_subq_connected_fallback_work_without_manual_setup() {
+        let (_tmp, hub) = test_hub();
+        let (ws_id, project_id) = setup(&hub);
+
+        // Fresh workspace has no agents yet; ensure_reply_agent bootstraps Leader.
+        assert!(default_agent(&hub).unwrap().is_none());
+        let leader = ensure_reply_agent(&hub, project_id).unwrap();
+        assert_eq!(leader.tier, Tier::Leader);
+        assert_eq!(leader.name, "Leader");
+        // Subsequent calls reuse the existing active agent.
+        let leader_again = ensure_reply_agent(&hub, project_id).unwrap();
+        assert_eq!(leader_again.id, leader.id);
+
+        // Saving a SubQ API key makes connected fallback immediately pick SubQ + built-in model.
+        crate::providers::service::set_api_key(&hub, ws_id, "subq", "sq-test-key-12345678", None)
+            .unwrap();
+        let fallback = router::resolve_connected_fallback(&hub, ws_id, false)
+            .unwrap()
+            .expect("connected SubQ provider should resolve as fallback");
+        assert_eq!(fallback.0, "subq");
+        assert_eq!(fallback.1.as_deref(), Some("subq-savant-1.4"));
+    }
+
+    #[test]
+    fn sanitizes_ai_generated_chat_titles() {
+        assert_eq!(
+            sanitize_ai_title("  \"Casual Greeting.\" \nExtra line"),
+            Some("Casual Greeting".into())
+        );
+        assert_eq!(
+            sanitize_ai_title("Title: Fix Sidebar Menu Anchoring!"),
+            Some("Fix Sidebar Menu Anchoring".into())
+        );
+        assert_eq!(sanitize_ai_title("Chat"), None);
+        assert_eq!(sanitize_ai_title("   "), None);
+        assert!(is_default_conversation_title("Chat", "hey"));
+        assert!(is_default_conversation_title("hey", "hey"));
+        assert!(!is_default_conversation_title("My Custom Title", "hey"));
     }
 }

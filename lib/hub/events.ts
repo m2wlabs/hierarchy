@@ -91,6 +91,8 @@ export const HUB_EVENT_KINDS = [
   "graph.plan_locked",
   "graph.change_order_proposed",
   "graph.change_order_applied",
+  "git.committed",
+  "git.branch_changed",
 ] as const;
 
 export type HubEventKind = (typeof HUB_EVENT_KINDS)[number];
