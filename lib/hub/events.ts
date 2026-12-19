@@ -93,6 +93,16 @@ export const HUB_EVENT_KINDS = [
   "graph.change_order_applied",
   "git.committed",
   "git.branch_changed",
+  "browser.research_status",
+  "browser.session_opened",
+  "browser.session_updated",
+  "browser.session_closed",
+  "browser.cursor_moved",
+  "browser.permission_required",
+  "browser.permission_resolved",
+  "browser.human_required",
+  "browser.takeover_changed",
+  "browser.host_facts_recorded",
 ] as const;
 
 export type HubEventKind = (typeof HUB_EVENT_KINDS)[number];

@@ -11,6 +11,19 @@ import type { ArtifactContentDto } from "./bindings/ArtifactContentDto";
 import type { ArtifactDto } from "./bindings/ArtifactDto";
 import type { AuditFilterDto } from "./bindings/AuditFilterDto";
 import type { AuditPageDto } from "./bindings/AuditPageDto";
+import type { BrowserDiagnosticsDto } from "./bindings/BrowserDiagnosticsDto";
+import type { BrowserHostFactsSummaryDto } from "./bindings/BrowserHostFactsSummaryDto";
+import type { BrowserKeyframeDto } from "./bindings/BrowserKeyframeDto";
+import type { BrowserNavigateDto } from "./bindings/BrowserNavigateDto";
+import type { BrowserPermissionRequestDto } from "./bindings/BrowserPermissionRequestDto";
+import type { BrowserRuleDto } from "./bindings/BrowserRuleDto";
+import type { BrowserRuntimeDto } from "./bindings/BrowserRuntimeDto";
+import type { BrowserScreenshotDto } from "./bindings/BrowserScreenshotDto";
+import type { BrowserSessionDto } from "./bindings/BrowserSessionDto";
+import type { BrowserSnapshotDto } from "./bindings/BrowserSnapshotDto";
+import type { ImageSearchResponseDto } from "./bindings/ImageSearchResponseDto";
+import type { ReadPageResponseDto } from "./bindings/ReadPageResponseDto";
+import type { WebSearchResponseDto } from "./bindings/WebSearchResponseDto";
 import type { BudgetDto } from "./bindings/BudgetDto";
 import type { BudgetInputDto } from "./bindings/BudgetInputDto";
 import type { BudgetUsageDto } from "./bindings/BudgetUsageDto";
@@ -684,6 +697,141 @@ export const hub = {
     call<IconDto>("canvas_icon_fetch", { library, name }),
   canvasIconUpload: (name: string, svgText: string) =>
     call<IconDto>("canvas_icon_upload", { name, svgText }),
+
+  // In-App Browser & Agentic Browser-Use (Track D) ------------------------
+  browserRuntimeDetect: () => call<BrowserRuntimeDto[]>("browser_runtime_detect"),
+  browserSessionList: (workspaceId?: string) =>
+    call<BrowserSessionDto[]>("browser_session_list", {
+      workspaceId: workspaceId ?? null,
+    }),
+  browserSessionOpen: (options: {
+    workspaceId?: string;
+    projectId?: string;
+    taskId?: string;
+    viewport?: "desktop" | "tablet" | "mobile";
+    attachDebugPort?: number;
+  } = {}) =>
+    call<BrowserSessionDto>("browser_session_open", {
+      workspaceId: options.workspaceId ?? null,
+      projectId: options.projectId ?? null,
+      taskId: options.taskId ?? null,
+      viewport: options.viewport ?? "desktop",
+      attachDebugPort: options.attachDebugPort ?? null,
+    }),
+  browserSessionNavigate: (sessionId: string, url: string) =>
+    call<BrowserNavigateDto>("browser_session_navigate", { sessionId, url }),
+  browserSessionSnapshot: (
+    sessionId: string,
+    options: { maxNodes?: number; scopeRef?: string; includeSomScreenshot?: boolean } = {},
+  ) =>
+    call<BrowserSnapshotDto>("browser_session_snapshot", {
+      sessionId,
+      maxNodes: options.maxNodes ?? null,
+      scopeRef: options.scopeRef ?? null,
+      includeSomScreenshot: options.includeSomScreenshot ?? false,
+    }),
+  browserSessionAct: (sessionId: string, action: Record<string, unknown>) =>
+    call<Record<string, unknown>>("browser_session_act", { sessionId, action }),
+  browserSessionScreenshot: (
+    sessionId: string,
+    options: {
+      fullPage?: boolean;
+      label?: string;
+      includeSom?: boolean;
+      attachToTaskId?: string;
+      fencingToken?: number;
+    } = {},
+  ) =>
+    call<BrowserScreenshotDto>("browser_session_screenshot", {
+      sessionId,
+      fullPage: options.fullPage ?? false,
+      label: options.label ?? null,
+      includeSom: options.includeSom ?? false,
+      attachToTaskId: options.attachToTaskId ?? null,
+      fencingToken: options.fencingToken ?? null,
+    }),
+  browserSessionDiagnostics: (
+    sessionId: string,
+    options: { consoleLevels?: string[]; failedNetworkOnly?: boolean; clear?: boolean } = {},
+  ) =>
+    call<BrowserDiagnosticsDto>("browser_session_diagnostics", {
+      sessionId,
+      consoleLevels: options.consoleLevels ?? null,
+      failedNetworkOnly: options.failedNetworkOnly ?? false,
+      clear: options.clear ?? false,
+    }),
+  browserSessionTakeover: (sessionId: string, active: boolean) =>
+    call<BrowserSessionDto>("browser_session_takeover", { sessionId, active }),
+  browserSessionHumanInput: (sessionId: string, event: Record<string, unknown>) =>
+    call<void>("browser_session_human_input", { sessionId, event }),
+  browserSessionPopout: (sessionId: string) =>
+    call<string>("browser_session_popout", { sessionId }),
+  browserSessionClose: (sessionId: string) =>
+    call<void>("browser_session_close", { sessionId }),
+  browserSessionStageUpload: (sessionId: string, filename: string, dataBase64: string) =>
+    call<string>("browser_session_stage_upload", { sessionId, filename, dataBase64 }),
+  browserKeyframesList: (sessionId: string) =>
+    call<BrowserKeyframeDto[]>("browser_keyframes_list", { sessionId }),
+  browserPermissionPending: () =>
+    call<BrowserPermissionRequestDto[]>("browser_permission_pending"),
+  browserPermissionRespond: (
+    requestId: string,
+    decision: "allow_once" | "allow_session" | "allow_always" | "deny",
+    note?: string,
+  ) =>
+    call<BrowserPermissionRequestDto>("browser_permission_respond", {
+      requestId,
+      decision,
+      note: note ?? null,
+    }),
+  browserRulesList: (scope?: "global" | "workspace" | "project", scopeRef?: string) =>
+    call<BrowserRuleDto[]>("browser_rules_list", {
+      scope: scope ?? null,
+      scopeRef: scopeRef ?? null,
+    }),
+  browserRulesUpsert: (input: {
+    scope: "global" | "workspace" | "project";
+    scopeRef: string;
+    actionKind: "read_url" | "execute_url" | "download_url";
+    originGlob: string;
+    effect: "allow" | "ask" | "deny";
+  }) =>
+    call<BrowserRuleDto>("browser_rules_upsert", {
+      scope: input.scope,
+      scopeRef: input.scopeRef,
+      actionKind: input.actionKind,
+      originGlob: input.originGlob,
+      effect: input.effect,
+    }),
+  browserRulesDelete: (id: string) => call<void>("browser_rules_delete", { id }),
+  browserHostFactsList: (options: { taskId?: string; sessionId?: string } = {}) =>
+    call<BrowserHostFactsSummaryDto>("browser_host_facts_list", {
+      taskId: options.taskId ?? null,
+      sessionId: options.sessionId ?? null,
+    }),
+  projectDevPortsGet: (projectId: string) =>
+    call<number[]>("project_dev_ports_get", { projectId }),
+  projectDevPortsSet: (projectId: string, ports: number[]) =>
+    call<number[]>("project_dev_ports_set", { projectId, ports }),
+  browserAiWebSearch: (query: string, engine?: string, limit?: number) =>
+    call<WebSearchResponseDto>("browser_ai_web_search", {
+      query,
+      engine: engine ?? null,
+      limit: limit ?? null,
+    }),
+  browserAiReadPage: (url: string, maxChars?: number) =>
+    call<ReadPageResponseDto>("browser_ai_read_page", {
+      url,
+      maxChars: maxChars ?? null,
+    }),
+  browserAiImageSearch: (query: string, source?: string, orientation?: string, limit?: number) =>
+    call<ImageSearchResponseDto>("browser_ai_image_search", {
+      query,
+      source: source ?? null,
+      orientation: orientation ?? null,
+      limit: limit ?? null,
+    }),
+  browserAiCancel: () => call<void>("browser_ai_cancel"),
 
   // Audit & diagnostics ---------------------------------------------------
   auditList: (filter: Partial<AuditFilterDto> = {}, limit = 100, offset = 0) =>

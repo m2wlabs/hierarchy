@@ -10,6 +10,7 @@ import "./styles/components.css";
 import "./styles/layout.css";
 import "./styles/workspace.css";
 import "./styles/canvas.css";
+import "./styles/browser.css";
 import "./styles/settings.css";
 import "./styles/brand.css";
 
