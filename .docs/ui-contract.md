@@ -965,3 +965,14 @@ UI contract and smoke path:
 5. Inspector: details, label save, Icon picker (search + SVG upload), Unpin, Delete, locked-blueprint "Propose change order", and open drift violations with "Resolve via Change Order". Change Order dialog submits, then Approve & apply or Reject.
 6. Icon picker and AI Co-Design drawer open as overlays inside the canvas stage; Trace panel appears after a path trace.
 7. Vitest coverage: `lib/canvas/canvas.test.ts`, `lib/canvas/benchmark.test.ts`, `components/canvas/canvas.test.tsx` (mode switches, add box, path trace, change order, graph.delta reload, drag pin + rename).
+
+### In-App Browser & Agentic Browser-Use (Track D)
+
+Right pane Browser tab (`components/right-pane/BrowserPane.tsx` + `components/browser/*`) provides dual-engine browsing behind one Hub governance layer:
+
+- **Engine 1 (Human Native WebView & Research):** `inapp_browser_open`, `inapp_browser_set_bounds`, `inapp_browser_set_visible`, `inapp_browser_reload`, `inapp_browser_close` (`inapp-browser://load` event), plus `browser_ai_web_search`, `browser_ai_read_page`, `browser_ai_image_search`, `browser_ai_cancel` (backed by capability-isolated `ai-research` child webview in `capabilities/ai-browser.json`).
+- **Engine 2 (Managed CDP & Live Screencast):** `browser_runtime_detect`, `browser_session_list`, `browser_session_open`, `browser_session_navigate`, `browser_session_snapshot`, `browser_session_act`, `browser_session_screenshot`, `browser_session_diagnostics`, `browser_session_stream` (`Channel<ScreencastFrameDto>`), `browser_session_takeover`, `browser_session_human_input`, `browser_session_popout`, `browser_session_close`, `browser_session_stage_upload`, `browser_keyframes_list`.
+- **Policy, Dev Ports & Host Facts:** `browser_permission_pending`, `browser_permission_respond`, `browser_rules_list`, `browser_rules_upsert`, `browser_rules_delete`, `browser_host_facts_list`, `project_dev_ports_get`, `project_dev_ports_set`.
+- **Hub events:** `browser.research_status`, `browser.session_opened`, `browser.session_updated`, `browser.session_closed`, `browser.cursor_moved`, `browser.permission_required`, `browser.permission_resolved`, `browser.human_required`, `browser.takeover_changed`, `browser.host_facts_recorded`.
+- **Phase 3 integration:** Screenshots carrying `provenance: "hub_browser_verified"` are cross-checked against append-only `browser_host_facts`; built-in hook rule `require_clean_browser_check` enforces zero console errors / failed requests during verified browser runs.
+- **Vitest coverage:** `components/browser/BrowserPane.test.tsx` (URL normalization, history, dev_ports parsing, overlay occlusion, PermissionPromptCard decisions, BrowserPane rendering).

@@ -233,3 +233,24 @@ Role matrix:
 - **Chosen AI in draft co-design:** edits draft blueprint only while unlocked; every write is audited. Live sync after merge upserts file nodes and rechecks drift.
 
 Leader workflow: after `task.merged` files appear, call `canvas_get_unmapped`, organize and connect nodes with `canvas_upsert_nodes` / `canvas_upsert_edges`, call `canvas_check_drift` until clean, then advance the phase. The UI refreshes automatically on `graph.delta` and related graph events. Backend integration test: `phase4_canvas_mcp_tools_enforce_roles_and_file_verification` in `src-tauri/hub/tests/mcp.rs`.
+
+## In-App Browser MCP tools (Phase 4 Track D)
+
+Twelve tools are registered in `hub/src/mcp/browser_tools.rs` and share the unified `hierarchy_hub::browser` governance engine with Tauri UI commands:
+
+| Tool | Engine | Purpose |
+| --- | --- | --- |
+| `browser_web_search` | Research (`ai-research` / HTTP) | Zero-key multi-engine search (`DuckDuckGo -> Bing -> Brave`) with redirect unwrapping and challenge detection. |
+| `browser_read_page` | Research (`dom_smoothie`) | Public-URL readability extraction with SSRF/private-IP/DNS guard and char budgeting (`200..=24000`, default `8000`). |
+| `browser_image_search` | Research + Public API | Link-only stock image search (`Unsplash`, `Pexels`, `Pixabay`, `Openverse`, `Wikimedia`). |
+| `browser_open_session` | CDP | Open an isolated Chromium/Edge session (`BrowserContext` + ephemeral `--user-data-dir`, max 4 concurrent per workspace). |
+| `browser_navigate` | CDP | Navigate after `Deny > Ask > Allow` policy gate, Hub MCP port / metadata / Auth / Payment hard blocks, CAPTCHA detection, and cross-origin `uploads/` wipe. |
+| `browser_snapshot` | CDP | Compact Accessibility Tree with `@eN` refs, password/CC/cross-origin-iframe redaction, and optional Rust Set-of-Mark PNG. |
+| `browser_act` | CDP | Execute one trusted native CDP action (`click`, `fill`, `type`, `press_key`, `select_option`, `scroll`, `hover`, `wait_for`, `set_input_files`) with `event.isTrusted === true`. |
+| `browser_batch` | CDP | Execute up to 25 actions in one turn with per-step origin, CAPTCHA, and takeover guard checks. |
+| `browser_screenshot` | CDP | Capture PNG, mask sensitive rects solid black in Rust, encrypt directly into Phase 3 Evidence Vault (AES-256-GCM), write `browser_host_facts`, and optionally attach as `hub_browser_verified` task evidence. |
+| `browser_diagnostics` | CDP | Redacted console logs, uncaught exceptions, and network status table (strips `Cookie`, `Authorization`, `X-Api-Key`, sensitive query params, and secrets). |
+| `browser_upload_stage` | Sandbox | Stage a single-segment upload file into `<AppData>/browser_sandbox/sessions/<id>/uploads/`. |
+| `browser_close_session` | CDP | Close session, wipe `uploads/` and ephemeral profile, and finalize append-only `browser_host_facts`. |
+
+Integration test: `src-tauri/hub/tests/browser_mcp.rs` (`cargo test -p hierarchy-hub --test browser_mcp`).
