@@ -306,7 +306,7 @@ fn schema_of<T: JsonSchema>() -> Arc<JsonObject> {
 
 /// Tool definitions exposed over MCP (`tools/list`).
 pub fn tool_definitions() -> Vec<Tool> {
-    vec![
+    let tools = vec![
         Tool::new(
             "register_agent",
             "Return the calling agent's registration record (id, name, tier, declared capabilities). Tokens are issued by the human in the desktop app; this tool identifies the authenticated agent.",
@@ -472,7 +472,10 @@ pub fn tool_definitions() -> Vec<Tool> {
             "Leader-only: propose a structured node/edge diff against the locked Architecture Plan for human approval.",
             schema_of::<CanvasProposeChangeOrderArgs>(),
         ),
-    ]
+    ];
+    let mut all = tools;
+    all.extend(super::browser_tools::tool_definitions());
+    all
 }
 
 fn parse_args<T: for<'de> Deserialize<'de>>(args: Value) -> HubResult<T> {
@@ -1588,7 +1591,20 @@ impl ServerHandler for HierarchyMcp {
         };
         let tool = request.name.to_string();
         let args = request.arguments.map(Value::Object).unwrap_or(Value::Null);
-        let outcome = {
+        let outcome = if tool.starts_with("browser_") {
+            let result =
+                super::browser_tools::dispatch_async(&self.hub, &authed, &tool, args).await;
+            let ok = result.is_ok();
+            let hub_for_audit = self.hub.clone();
+            let authed_for_audit = authed.clone();
+            let tool_for_audit = tool.clone();
+            let _ = crate::blocking(hub_for_audit, move |hub| {
+                record_call(hub, &authed_for_audit, &tool_for_audit, ok);
+                Ok(())
+            })
+            .await;
+            result
+        } else {
             let hub = self.hub.clone();
             let authed = authed.clone();
             let tool = tool.clone();

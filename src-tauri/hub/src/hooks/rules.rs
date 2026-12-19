@@ -57,10 +57,11 @@ pub enum RuleType {
     RequiredFileChanged,
     RequireEvidenceKind,
     ImportBoundary,
+    RequireCleanBrowserCheck,
 }
 
 impl RuleType {
-    pub const ALL: [RuleType; 7] = [
+    pub const ALL: [RuleType; 8] = [
         RuleType::SecretScan,
         RuleType::PathGuard,
         RuleType::ForbiddenPattern,
@@ -68,6 +69,7 @@ impl RuleType {
         RuleType::RequiredFileChanged,
         RuleType::RequireEvidenceKind,
         RuleType::ImportBoundary,
+        RuleType::RequireCleanBrowserCheck,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -79,6 +81,7 @@ impl RuleType {
             RuleType::RequiredFileChanged => "required_file_changed",
             RuleType::RequireEvidenceKind => "require_evidence_kind",
             RuleType::ImportBoundary => "import_boundary",
+            RuleType::RequireCleanBrowserCheck => "require_clean_browser_check",
         }
     }
 }
@@ -95,6 +98,7 @@ impl std::str::FromStr for RuleType {
             "required_file_changed" => Ok(RuleType::RequiredFileChanged),
             "require_evidence_kind" => Ok(RuleType::RequireEvidenceKind),
             "import_boundary" => Ok(RuleType::ImportBoundary),
+            "require_clean_browser_check" => Ok(RuleType::RequireCleanBrowserCheck),
             other => Err(format!("unknown hook rule type '{other}'")),
         }
     }
@@ -157,6 +161,17 @@ pub struct ImportBoundaryParams {
     pub deny_import_regex: String,
 }
 
+#[derive(Debug, Clone, Deserialize, JsonSchema, Default)]
+#[serde(deny_unknown_fields)]
+pub struct RequireCleanBrowserCheckParams {
+    #[serde(default)]
+    pub max_console_errors: Option<u32>,
+    #[serde(default)]
+    pub max_failed_requests: Option<u32>,
+    #[serde(default)]
+    pub require_session: Option<bool>,
+}
+
 #[derive(Debug, Clone)]
 pub enum CompiledRule {
     SecretScan {
@@ -185,6 +200,11 @@ pub enum CompiledRule {
         from: Vec<GlobMatcher>,
         deny: Regex,
     },
+    RequireCleanBrowserCheck {
+        max_console_errors: u32,
+        max_failed_requests: u32,
+        require_session: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -194,10 +214,18 @@ pub struct RuleViolation {
     pub paths: Vec<String>,
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub struct BrowserHealthContext {
+    pub fact_count: i64,
+    pub console_errors: i64,
+    pub failed_requests: i64,
+}
+
 pub struct RuleContext<'a> {
     pub boundary: HookBoundary,
     pub diff: Option<&'a TaskDiffData>,
     pub evidence: &'a [Evidence],
+    pub browser_health: BrowserHealthContext,
 }
 
 fn invalid_params(message: impl Into<String>) -> HubError {
@@ -299,6 +327,15 @@ pub fn parse_rule(rule_type: RuleType, params: &Value) -> HubResult<CompiledRule
             let deny = compile_regex(&parsed.deny_import_regex).map_err(invalid_params)?;
             Ok(CompiledRule::ImportBoundary { from, deny })
         }
+        RuleType::RequireCleanBrowserCheck => {
+            let parsed: RequireCleanBrowserCheckParams =
+                serde_json::from_value(params).map_err(bad)?;
+            Ok(CompiledRule::RequireCleanBrowserCheck {
+                max_console_errors: parsed.max_console_errors.unwrap_or(0),
+                max_failed_requests: parsed.max_failed_requests.unwrap_or(0),
+                require_session: parsed.require_session.unwrap_or(true),
+            })
+        }
     }
 }
 
@@ -318,6 +355,9 @@ pub fn param_schema(rule_type: RuleType) -> Value {
             serde_json::json!(schemars::schema_for!(RequireEvidenceKindParams))
         }
         RuleType::ImportBoundary => serde_json::json!(schemars::schema_for!(ImportBoundaryParams)),
+        RuleType::RequireCleanBrowserCheck => {
+            serde_json::json!(schemars::schema_for!(RequireCleanBrowserCheckParams))
+        }
     }
 }
 
@@ -473,6 +513,40 @@ impl CompiledRule {
                                 paths: vec![file.path.clone()],
                             });
                         }
+                    }
+                }
+                violations
+            }
+            CompiledRule::RequireCleanBrowserCheck {
+                max_console_errors,
+                max_failed_requests,
+                require_session,
+            } => {
+                let mut violations = Vec::new();
+                if ctx.boundary != HookBoundary::BeforeClaim {
+                    if *require_session && ctx.browser_health.fact_count == 0 {
+                        violations.push(RuleViolation {
+                            message: "require_clean_browser_check requires a verified browser check session on this task".into(),
+                            paths: vec![],
+                        });
+                    }
+                    if ctx.browser_health.console_errors > i64::from(*max_console_errors) {
+                        violations.push(RuleViolation {
+                            message: format!(
+                                "browser check recorded {} console error(s); limit is {max_console_errors}",
+                                ctx.browser_health.console_errors
+                            ),
+                            paths: vec![],
+                        });
+                    }
+                    if ctx.browser_health.failed_requests > i64::from(*max_failed_requests) {
+                        violations.push(RuleViolation {
+                            message: format!(
+                                "browser check recorded {} failed network request(s); limit is {max_failed_requests}",
+                                ctx.browser_health.failed_requests
+                            ),
+                            paths: vec![],
+                        });
                     }
                 }
                 violations

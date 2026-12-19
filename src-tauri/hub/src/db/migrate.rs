@@ -89,6 +89,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0013_system_canvas",
         sql: include_str!("../../migrations/0013_system_canvas.sql"),
     },
+    Migration {
+        version: 14,
+        name: "0014_in_app_browser",
+        sql: include_str!("../../migrations/0014_in_app_browser.sql"),
+    },
 ];
 
 /// Bring the database up to date. Safe to call on every start.

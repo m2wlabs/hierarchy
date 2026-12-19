@@ -6,6 +6,7 @@
 pub mod actor;
 pub mod agents;
 pub mod audit;
+pub mod browser;
 pub mod chat;
 pub mod clock;
 pub mod cost;
@@ -54,6 +55,7 @@ pub struct Hub {
     events: EventBus,
     data_dir: PathBuf,
     providers: providers::ProviderRuntime,
+    browser: browser::BrowserRuntime,
 }
 
 /// Run synchronous Hub work on Tokio's blocking pool so DB waits and slow git
@@ -83,6 +85,7 @@ impl Hub {
             events: EventBus::default(),
             data_dir,
             providers: providers::ProviderRuntime::default(),
+            browser: browser::BrowserRuntime::default(),
         }
     }
 
@@ -106,6 +109,12 @@ impl Hub {
     /// and single-flight refresh locks.
     pub fn providers(&self) -> &providers::ProviderRuntime {
         &self.providers
+    }
+
+    /// Process-wide browser runtime: actuation permission broker, research cache,
+    /// desktop research bridge, and managed CDP session pool.
+    pub fn browser(&self) -> &browser::BrowserRuntime {
+        &self.browser
     }
 
     /// Directory for Hierarchy-owned state (database, logs, worktrees).

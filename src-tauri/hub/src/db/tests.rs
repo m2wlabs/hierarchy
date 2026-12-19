@@ -479,3 +479,46 @@ fn locked_plan_hooks_are_immutable() {
     });
     assert!(result.is_err(), "hooks_json must be immutable once locked");
 }
+
+#[test]
+fn browser_host_facts_are_append_only_and_hook_rule_extended() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = open_migrated(&dir);
+    let seeded = seed_plan(&db);
+    let ws_id: String = db
+        .read(|conn| Ok(conn.query_row("SELECT id FROM workspaces LIMIT 1", [], |r| r.get(0))?))
+        .unwrap();
+
+    db.write(|tx| {
+        tx.execute(
+            "INSERT INTO browser_sessions (id, workspace_id, task_id, engine, status, created_at, last_active_at)
+             VALUES ('bs1', ?1, ?2, 'cdp_chromium', 'running', 1, 1)",
+            rusqlite::params![ws_id, seeded.task],
+        )?;
+        tx.execute(
+            "INSERT INTO browser_host_facts (id, session_id, task_id, step_index, event_kind, origin, created_at)
+             VALUES ('bf1', 'bs1', ?1, 0, 'navigation', 'http://localhost:3000', 1)",
+            [&seeded.task],
+        )?;
+        // New browser hook rule type must be accepted by hooks CHECK constraint.
+        tx.execute(
+            "INSERT INTO hooks (id, scope, boundary, rule_type, params_json, action, severity, source, created_at, updated_at)
+             VALUES ('hb1', 'global', 'before_complete', 'require_clean_browser_check', '{}', 'block', 'critical', 'human', 1, 1)",
+            [],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+
+    for sql in [
+        "UPDATE browser_host_facts SET origin = 'https://forged.test' WHERE id = 'bf1'",
+        "DELETE FROM browser_host_facts WHERE id = 'bf1'",
+        "DELETE FROM hooks WHERE id = 'hb1'",
+    ] {
+        let res = db.write(|tx| {
+            tx.execute(sql, [])?;
+            Ok(())
+        });
+        assert!(res.is_err(), "expected append-only guard for: {sql}");
+    }
+}

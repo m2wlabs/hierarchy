@@ -5,6 +5,7 @@
 
 pub mod agents;
 pub mod audit;
+pub mod browser;
 pub mod canvas;
 pub mod chat;
 pub mod cost;

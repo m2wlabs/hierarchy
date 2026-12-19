@@ -7,6 +7,14 @@ use hierarchy_lib::commands::agents::{AgentDto, IssuedTokenDto};
 use hierarchy_lib::commands::audit::{
     AuditFilterDto, AuditPageDto, AuditRecordDto, VerifyReportDto,
 };
+use hierarchy_lib::commands::browser::{
+    AxElementRefDto, BrowserConsoleEntryDto, BrowserDiagnosticsDto, BrowserHostFactDto,
+    BrowserHostFactsSummaryDto, BrowserKeyframeDto, BrowserNavigateDto, BrowserNetworkEntryDto,
+    BrowserPermissionRequestDto, BrowserRuleDto, BrowserRuntimeDto, BrowserScreenshotDto,
+    BrowserSessionDto, BrowserSnapshotDto, ElementRectDto, ImageSearchHitDto,
+    ImageSearchResponseDto, ReadPageResponseDto, ScreencastFrameDto, WebSearchHitDto,
+    WebSearchResponseDto,
+};
 use hierarchy_lib::commands::canvas::{
     GraphEdgeDto, GraphNodeDto, GraphSceneDto, GraphViolationDto, IconDto, PathTraceDto,
     TraceDiagnosticDto,
@@ -115,4 +123,25 @@ fn export_bindings() {
     TraceDiagnosticDto::export_all(&cfg).unwrap();
     PathTraceDto::export_all(&cfg).unwrap();
     IconDto::export_all(&cfg).unwrap();
+    BrowserRuntimeDto::export_all(&cfg).unwrap();
+    BrowserSessionDto::export_all(&cfg).unwrap();
+    BrowserNavigateDto::export_all(&cfg).unwrap();
+    ElementRectDto::export_all(&cfg).unwrap();
+    AxElementRefDto::export_all(&cfg).unwrap();
+    BrowserSnapshotDto::export_all(&cfg).unwrap();
+    BrowserScreenshotDto::export_all(&cfg).unwrap();
+    BrowserConsoleEntryDto::export_all(&cfg).unwrap();
+    BrowserNetworkEntryDto::export_all(&cfg).unwrap();
+    BrowserDiagnosticsDto::export_all(&cfg).unwrap();
+    ScreencastFrameDto::export_all(&cfg).unwrap();
+    BrowserKeyframeDto::export_all(&cfg).unwrap();
+    BrowserRuleDto::export_all(&cfg).unwrap();
+    BrowserPermissionRequestDto::export_all(&cfg).unwrap();
+    BrowserHostFactDto::export_all(&cfg).unwrap();
+    BrowserHostFactsSummaryDto::export_all(&cfg).unwrap();
+    WebSearchHitDto::export_all(&cfg).unwrap();
+    WebSearchResponseDto::export_all(&cfg).unwrap();
+    ReadPageResponseDto::export_all(&cfg).unwrap();
+    ImageSearchHitDto::export_all(&cfg).unwrap();
+    ImageSearchResponseDto::export_all(&cfg).unwrap();
 }

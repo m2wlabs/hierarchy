@@ -434,6 +434,82 @@ pub fn pause(
     get(hub, project_id)
 }
 
+/// Read the explicitly registered loopback dev ports allowed for browser testing
+/// on a project (`projects.dev_ports_json`).
+pub fn get_dev_ports(hub: &Hub, project_id: ProjectId) -> HubResult<Vec<u16>> {
+    let raw: Option<String> = hub.db().read(|conn| {
+        Ok(conn
+            .query_row(
+                "SELECT dev_ports_json FROM projects WHERE id = ?1",
+                [project_id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?)
+    })?;
+    let Some(raw) = raw else {
+        return Err(HubError::ProjectNotFound {
+            id: project_id.to_string(),
+        });
+    };
+    let mut ports: Vec<u16> = serde_json::from_str(&raw).unwrap_or_default();
+    ports.retain(|port| *port > 0);
+    ports.sort_unstable();
+    ports.dedup();
+    Ok(ports)
+}
+
+/// Human-only: register loopback dev ports allowed for browser testing on a project.
+pub fn set_dev_ports(
+    hub: &Hub,
+    project_id: ProjectId,
+    ports: Vec<u16>,
+    actor: &crate::actor::Actor,
+) -> HubResult<Vec<u16>> {
+    if !actor.is_human() {
+        return Err(HubError::Forbidden {
+            action: "set project dev ports".into(),
+            actor: actor.kind.as_str().into(),
+        });
+    }
+    let mut cleaned: Vec<u16> = ports.into_iter().filter(|p| *p > 0).collect();
+    cleaned.sort_unstable();
+    cleaned.dedup();
+    if cleaned.len() > 32 {
+        return Err(HubError::InvalidInput {
+            field: Some("ports".into()),
+            message: "at most 32 dev ports may be registered per project".into(),
+        });
+    }
+    let serialized = serde_json::to_string(&cleaned)
+        .map_err(|err| HubError::internal(format!("cannot serialize dev ports: {err}")))?;
+    let now = hub.clock().now_ms();
+    hub.db().write(|tx| {
+        let updated = tx.execute(
+            "UPDATE projects SET dev_ports_json = ?2, updated_at = ?3 WHERE id = ?1",
+            params![project_id.to_string(), serialized, now],
+        )?;
+        if updated == 0 {
+            return Err(HubError::ProjectNotFound {
+                id: project_id.to_string(),
+            });
+        }
+        audit::append(
+            tx,
+            AuditEntry::new(
+                now,
+                ActorType::Human,
+                "project.dev_ports_updated",
+                "project",
+            )
+            .entity_id(project_id.to_string())
+            .project(project_id)
+            .payload(json!({ "devPorts": cleaned })),
+        )?;
+        Ok(())
+    })?;
+    Ok(cleaned)
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;

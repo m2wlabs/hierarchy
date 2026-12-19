@@ -78,6 +78,18 @@ pub mod codes {
     pub const CANVAS_CHANGE_ORDER_NOT_FOUND: &str = "canvas.change_order_not_found";
     pub const CANVAS_ICON_NOT_FOUND: &str = "canvas.icon_not_found";
     pub const CANVAS_INVALID_SVG: &str = "canvas.invalid_svg";
+    pub const BROWSER_SESSION_NOT_FOUND: &str = "browser.session_not_found";
+    pub const BROWSER_RULE_NOT_FOUND: &str = "browser.rule_not_found";
+    pub const BROWSER_URL_BLOCKED: &str = "browser.url_blocked";
+    pub const BROWSER_ORIGIN_DENIED: &str = "browser.origin_denied";
+    pub const BROWSER_AUTH_REQUIRED: &str = "browser.auth_required";
+    pub const BROWSER_PAYMENT_REQUIRED: &str = "browser.payment_required";
+    pub const BROWSER_CAPTCHA_REQUIRED: &str = "browser.captcha_required";
+    pub const BROWSER_DOWNLOAD_BLOCKED: &str = "browser.download_blocked";
+    pub const BROWSER_HUMAN_TAKEOVER_ACTIVE: &str = "browser.human_takeover_active";
+    pub const BROWSER_CDP_UNAVAILABLE: &str = "browser.cdp_unavailable";
+    pub const BROWSER_ACTION_FAILED: &str = "browser.action_failed";
+    pub const BROWSER_SESSION_LIMIT: &str = "browser.session_limit";
     pub const INTERNAL: &str = "internal";
 }
 
@@ -346,6 +358,42 @@ pub enum HubError {
     #[error("invalid SVG: {message}")]
     CanvasInvalidSvg { message: String },
 
+    #[error("browser session not found: {id}")]
+    BrowserSessionNotFound { id: String },
+
+    #[error("browser actuation rule not found: {id}")]
+    BrowserRuleNotFound { id: String },
+
+    #[error("browser URL blocked ({reason}): {url}")]
+    BrowserUrlBlocked { url: String, reason: String },
+
+    #[error("browser origin denied: {origin} ({reason})")]
+    BrowserOriginDenied { origin: String, reason: String },
+
+    #[error("browser blocked: human sign-in required for {origin}")]
+    BrowserAuthRequired { origin: String, url: String },
+
+    #[error("browser blocked: human payment required for {origin}")]
+    BrowserPaymentRequired { origin: String, url: String },
+
+    #[error("browser blocked: CAPTCHA or anti-bot verification required on {origin}")]
+    BrowserCaptchaRequired { origin: String, url: String },
+
+    #[error("browser download blocked ({reason}): {filename}")]
+    BrowserDownloadBlocked { filename: String, reason: String },
+
+    #[error("browser session {session_id} is currently under human takeover")]
+    BrowserHumanTakeoverActive { session_id: String },
+
+    #[error("CDP Chromium runtime unavailable: {message}")]
+    BrowserCdpUnavailable { message: String },
+
+    #[error("browser action failed: {message}")]
+    BrowserActionFailed { message: String },
+
+    #[error("browser session limit reached (max {max} concurrent sessions)")]
+    BrowserSessionLimit { max: usize },
+
     #[error("internal error: {message}")]
     Internal { message: String },
 }
@@ -427,6 +475,18 @@ impl HubError {
             HubError::CanvasChangeOrderNotFound { .. } => codes::CANVAS_CHANGE_ORDER_NOT_FOUND,
             HubError::CanvasIconNotFound { .. } => codes::CANVAS_ICON_NOT_FOUND,
             HubError::CanvasInvalidSvg { .. } => codes::CANVAS_INVALID_SVG,
+            HubError::BrowserSessionNotFound { .. } => codes::BROWSER_SESSION_NOT_FOUND,
+            HubError::BrowserRuleNotFound { .. } => codes::BROWSER_RULE_NOT_FOUND,
+            HubError::BrowserUrlBlocked { .. } => codes::BROWSER_URL_BLOCKED,
+            HubError::BrowserOriginDenied { .. } => codes::BROWSER_ORIGIN_DENIED,
+            HubError::BrowserAuthRequired { .. } => codes::BROWSER_AUTH_REQUIRED,
+            HubError::BrowserPaymentRequired { .. } => codes::BROWSER_PAYMENT_REQUIRED,
+            HubError::BrowserCaptchaRequired { .. } => codes::BROWSER_CAPTCHA_REQUIRED,
+            HubError::BrowserDownloadBlocked { .. } => codes::BROWSER_DOWNLOAD_BLOCKED,
+            HubError::BrowserHumanTakeoverActive { .. } => codes::BROWSER_HUMAN_TAKEOVER_ACTIVE,
+            HubError::BrowserCdpUnavailable { .. } => codes::BROWSER_CDP_UNAVAILABLE,
+            HubError::BrowserActionFailed { .. } => codes::BROWSER_ACTION_FAILED,
+            HubError::BrowserSessionLimit { .. } => codes::BROWSER_SESSION_LIMIT,
             HubError::KeychainUnavailable { .. } => codes::KEYCHAIN_UNAVAILABLE,
             HubError::KeychainCorrupt { .. } => codes::KEYCHAIN_CORRUPT,
             HubError::KeychainMissingKey { .. } => codes::KEYCHAIN_MISSING_KEY,
@@ -442,6 +502,7 @@ impl HubError {
                 | HubError::ReviewLeaseHeld { .. }
                 | HubError::ProviderRateLimited { .. }
                 | HubError::ProviderUpstreamFailed { .. }
+                | HubError::BrowserHumanTakeoverActive { .. }
         )
     }
 
@@ -649,6 +710,42 @@ mod tests {
             HubError::ConversationNotFound { id: "x".into() },
             HubError::MessageNotFound { id: "x".into() },
             HubError::MemoryNotFound { id: "x".into() },
+            HubError::BrowserSessionNotFound { id: "x".into() },
+            HubError::BrowserRuleNotFound { id: "x".into() },
+            HubError::BrowserUrlBlocked {
+                url: "http://127.0.0.1".into(),
+                reason: "ssrf".into(),
+            },
+            HubError::BrowserOriginDenied {
+                origin: "https://example.com".into(),
+                reason: "denied".into(),
+            },
+            HubError::BrowserAuthRequired {
+                origin: "https://accounts.google.com".into(),
+                url: "https://accounts.google.com".into(),
+            },
+            HubError::BrowserPaymentRequired {
+                origin: "https://checkout.stripe.com".into(),
+                url: "https://checkout.stripe.com".into(),
+            },
+            HubError::BrowserCaptchaRequired {
+                origin: "https://example.com".into(),
+                url: "https://example.com".into(),
+            },
+            HubError::BrowserDownloadBlocked {
+                filename: "evil.exe".into(),
+                reason: "ext".into(),
+            },
+            HubError::BrowserHumanTakeoverActive {
+                session_id: "x".into(),
+            },
+            HubError::BrowserCdpUnavailable {
+                message: "x".into(),
+            },
+            HubError::BrowserActionFailed {
+                message: "x".into(),
+            },
+            HubError::BrowserSessionLimit { max: 4 },
             HubError::internal("x"),
         ];
         let mut codes: Vec<_> = all.iter().map(|e| e.code()).collect();

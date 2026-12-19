@@ -1,4 +1,6 @@
+pub mod ai_browser;
 mod boot;
+pub mod browser;
 pub mod commands;
 
 use hierarchy_hub::events::EVENT_CHANNEL;
@@ -20,6 +22,7 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(ai_browser::init_report_plugin())
         .setup(|app| {
             let hub = match boot::start(app) {
                 Ok(hub) => hub,
@@ -39,6 +42,11 @@ pub fn run() {
 
             // Forward Hub events to the UI on a single channel after commit.
             let mut events = hub.events().subscribe();
+            let ai_research = std::sync::Arc::new(ai_browser::AiResearchState::default());
+            app.manage(ai_research.clone());
+            hub.browser().set_research_bridge(std::sync::Arc::new(
+                ai_browser::TauriResearchBridge::new(app.handle().clone(), ai_research),
+            ));
             app.manage(hub.clone());
             let mcp = std::sync::Arc::new(hierarchy_hub::mcp::McpManager::new());
             app.manage(mcp.clone());
@@ -234,6 +242,38 @@ pub fn run() {
             commands::canvas::canvas_icon_search,
             commands::canvas::canvas_icon_fetch,
             commands::canvas::canvas_icon_upload,
+            browser::inapp_browser_open,
+            browser::inapp_browser_set_bounds,
+            browser::inapp_browser_set_visible,
+            browser::inapp_browser_reload,
+            browser::inapp_browser_close,
+            commands::browser::browser_runtime_detect,
+            commands::browser::browser_session_list,
+            commands::browser::browser_session_open,
+            commands::browser::browser_session_navigate,
+            commands::browser::browser_session_snapshot,
+            commands::browser::browser_session_act,
+            commands::browser::browser_session_screenshot,
+            commands::browser::browser_session_diagnostics,
+            commands::browser::browser_session_stream,
+            commands::browser::browser_session_takeover,
+            commands::browser::browser_session_human_input,
+            commands::browser::browser_session_popout,
+            commands::browser::browser_session_close,
+            commands::browser::browser_session_stage_upload,
+            commands::browser::browser_keyframes_list,
+            commands::browser::browser_permission_pending,
+            commands::browser::browser_permission_respond,
+            commands::browser::browser_rules_list,
+            commands::browser::browser_rules_upsert,
+            commands::browser::browser_rules_delete,
+            commands::browser::browser_host_facts_list,
+            commands::browser::project_dev_ports_get,
+            commands::browser::project_dev_ports_set,
+            commands::browser::browser_ai_web_search,
+            commands::browser::browser_ai_read_page,
+            commands::browser::browser_ai_image_search,
+            commands::browser::browser_ai_cancel,
         ])
         .run(tauri::generate_context!())
         .expect("error while building tauri application");

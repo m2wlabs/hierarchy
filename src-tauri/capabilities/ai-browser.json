@@ -1,0 +1,18 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "ai-browser",
+  "description": "Allows the isolated ai-research child webview to return one-time-nonce extraction payloads only",
+  "local": false,
+  "webviews": [
+    "ai-research"
+  ],
+  "remote": {
+    "urls": [
+      "https://*",
+      "http://*"
+    ]
+  },
+  "permissions": [
+    "ai-browser:allow-browser-ai-report"
+  ]
+}

@@ -667,6 +667,23 @@ fn validate_screenshot(
             &mut findings,
         ),
     }
+
+    // Anti-fake provenance verification (Track D, B7): any screenshot claiming
+    // `provenance == "hub_browser_verified"` must have a matching SHA-256 entry
+    // written by the Rust Hub in the append-only `browser_host_facts` table.
+    if payload.get("provenance").and_then(Value::as_str) == Some("hub_browser_verified") {
+        let verified = crate::browser::host_facts::has_verified_browser_screenshot_sha(hub, &sha)
+            .unwrap_or(false);
+        if !verified {
+            err(
+                codes::CLAIM_UNBACKED,
+                format!(
+                    "screenshot claims provenance 'hub_browser_verified' but sha256 {sha} is not recorded in browser_host_facts"
+                ),
+                &mut findings,
+            );
+        }
+    }
     findings
 }
 

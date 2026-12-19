@@ -6,6 +6,7 @@
 //! auto-starts it at boot and exposes `mcp_status`/`mcp_start`/`mcp_stop`.
 
 pub mod auth;
+pub mod browser_tools;
 pub mod tools;
 
 use std::sync::{Arc, Mutex as StdMutex};

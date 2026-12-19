@@ -175,11 +175,18 @@ pub fn evaluate_hooks(
     dry_run: bool,
 ) -> HubResult<EvaluationReport> {
     let now = hub.clock().now_ms();
-    let (hooks, waived, budget_ms) = hub.db().read(|conn| {
+    let (hooks, waived, budget_ms, browser_health) = hub.db().read(|conn| {
+        let (fact_count, console_errors, failed_requests) =
+            crate::browser::host_facts::task_browser_health_in_conn(conn, input.task.id)?;
         Ok((
             effective_hooks(conn, input.task.id, input.boundary)?,
             waived_hooks(conn, input.task.id)?,
             hook_budget_ms(conn),
+            rules::BrowserHealthContext {
+                fact_count,
+                console_errors,
+                failed_requests,
+            },
         ))
     })?;
 
@@ -249,6 +256,7 @@ pub fn evaluate_hooks(
             boundary: input.boundary,
             diff: input.diff,
             evidence: input.evidence,
+            browser_health,
         };
         let violations = rule.evaluate(&context);
         let elapsed_ms = started.elapsed().as_millis() as u64;

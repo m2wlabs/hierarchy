@@ -242,6 +242,18 @@ id_newtype!(
     /// A shared memory entry.
     MemoryId
 );
+id_newtype!(
+    /// A managed in-app / CDP browser session.
+    BrowserSessionId
+);
+id_newtype!(
+    /// A scoped browser actuation policy rule.
+    BrowserRuleId
+);
+id_newtype!(
+    /// An append-only browser host provenance fact.
+    BrowserFactId
+);
 
 #[cfg(test)]
 mod tests {
